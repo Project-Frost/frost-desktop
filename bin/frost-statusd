@@ -15,8 +15,7 @@ RUN.mkdir(exist_ok=True, mode=0o700)
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME", Path.home()/".config")) / "frost"
 CONFIG.mkdir(parents=True, exist_ok=True)
 SESSION = CONFIG / "session"
-COMMANDS = {"kde": ["plasmashell"], "niri": ["niri"], "hyprland": ["Hyprland"],
-            "gnome": ["gnome-shell", "--devkit", "--wayland", "--no-x11"]}
+COMMANDS = {"kde": ["plasmashell"], "niri": ["niri"], "hyprland": ["Hyprland"]}
 XML = """<node><interface name="org.frost.Desktop">
 <method name="Ready"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
 <method name="Windows"><arg type="s" direction="in"/></method>
@@ -25,6 +24,26 @@ XML = """<node><interface name="org.frost.Desktop">
 <method name="Activate"><arg type="s" direction="in"/></method>
 <method name="Launch"><arg type="s" direction="in"/></method>
 </interface></node>"""
+
+
+def catalog(*_):
+    import getpass
+    rows = []
+    for app in Gio.AppInfo.get_all():
+        if not app.should_show() or not app.get_id():
+            continue
+        key = app.get_id()
+        name = app.get_display_name()
+        tags = (app.get_categories() or "").split(";")
+        group = 4 if "Game" in tags else 3 if {"AudioVideo","Audio","Video","Graphics"} & set(tags) else 2 if "Development" in tags else 1
+        icon = app.get_icon()
+        source = icon.get_names()[0] if isinstance(icon,Gio.ThemedIcon) else icon.to_string() if icon else "application-x-executable"
+        if key in ("frost-files.desktop","frost-music.desktop","frost-weather.desktop","frost-calc.desktop","frost-notes.desktop"):
+            source = "file:///usr/share/frost-desktop/icons/" + key[6:-8] + ".svg"
+        rows.append(dict(id=key, name=name, category=group, icon=source,
+                         search=(name+" "+key+" "+" ".join(app.get_keywords() or [])).lower()))
+    rows.sort(key=lambda a: (not a["id"].startswith("frost-"), a["name"].lower()))
+    atomic(RUN/"apps.json",json.dumps(dict(user=getpass.getuser(), apps=rows)))
 
 
 def atomic(path, text):
@@ -73,7 +92,7 @@ def monitor():
 
 
 def child_window(window, proc):
-    # Mutter Devkit starts a separate process group under gnome-shell.
+    # Clients can create separate process groups.
     # Follow the parent chain back to our own dbus-run-session.
     pid = window["pid"]
     try:
@@ -158,7 +177,7 @@ class Desktop:
                 self.finish("kde")
             return
         if name not in self.guests:
-            env = dict(os.environ, XDG_CURRENT_DESKTOP={"gnome":"GNOME","hyprland":"Hyprland","niri":"niri"}[name],
+            env = dict(os.environ, XDG_CURRENT_DESKTOP={"hyprland":"Hyprland","niri":"niri"}[name],
                        XDG_SESSION_DESKTOP=name)
             for key in ("FROST_DESKTOP","KDE_FULL_SESSION","KDE_SESSION_VERSION","QT_QUICK_BACKEND"):
                 env.pop(key, None)
@@ -212,6 +231,9 @@ class Desktop:
             return
         if method == "Ready":
             os.environ["WAYLAND_DISPLAY"], os.environ["DISPLAY"] = args
+            self.monitor = Gio.AppInfoMonitor.get()
+            self.monitor.connect("changed",catalog)
+            catalog()
             name = read(SESSION)
             if name in COMMANDS:
                 self.switch(name)

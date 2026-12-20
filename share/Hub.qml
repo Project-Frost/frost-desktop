@@ -5,13 +5,13 @@ import org.kde.layershell as Shell
 Window {
     id: hub
     required property var bar
-    readonly property bool apps: bar.menu==="apps"
+
     visible: bar.menu!=="" && !bar.away
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
     color:"transparent"
-    width: Math.min(388, Screen.width-24)
-    height: Math.min(apps?368:364,Screen.height-80)
-    Shell.Window.anchors: Shell.Window.AnchorBottom | (apps ? Shell.Window.AnchorLeft : Shell.Window.AnchorRight)
+    width: Math.min(388, Math.max(320, Screen.width-24))
+    height: Math.min(364,Math.max(300, Screen.height-80))
+    Shell.Window.anchors: Shell.Window.AnchorBottom | Shell.Window.AnchorRight
     Shell.Window.layer: Shell.Window.LayerTop
     Shell.Window.scope: "frost-hub"
     Shell.Window.margins.left: 12
@@ -42,27 +42,14 @@ Window {
         anchors.fill:parent; radius:26; border.color:"#577aa6"
         gradient:Gradient {GradientStop {position:0; color:"#fa1c3554"} GradientStop {position:1; color:"#fc0a1426"}}
         HoverHandler {id:hover}
-        Text {x:23; y:19; text:hub.apps?"Applications":"Control Centre"; font.pixelSize:22; font.bold:true; color:"#f2f8ff"}
+        Text {x:23; y:19; text:"Control Centre"; font.pixelSize:22; font.bold:true; color:"#f2f8ff"}
         Rectangle {
             anchors.right:parent.right; anchors.rightMargin:20; y:18; width:30; height:30; radius:15; color:"#22d0deff"
             Text { anchors.centerIn:parent; text:"×"; font.pixelSize:20; color:"white" }
             MouseArea {anchors.fill:parent; onClicked:hub.bar.menu=""}
         }
-        Grid {
-            visible:hub.apps; x:18; y:68; columns:4; spacing:4
-            Repeater {
-                model:8
-                delegate:Rectangle {
-                    required property int index
-                    width:(hub.width-48)/4; height:86; radius:16; color:hit.containsMouse?"#24d9edff":"transparent"
-                    Image {width:48; height:48; y:7; anchors.horizontalCenter:parent.horizontalCenter; source:"icons/"+(hub.bar.apps[parent.index]||"app")+".svg"}
-                    Text {anchors.horizontalCenter:parent.horizontalCenter; y:61; color:"white"; font.pixelSize:12; text:hub.bar.names[parent.index]||"Search"}
-                    MouseArea {id:hit; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; onClicked:hub.bar.launch(hub.bar.apps[parent.index]||"launcher")}
-                }
-            }
-        }
         Column {
-            visible:!hub.apps; x:20; y:65; spacing:10
+            x:20; y:65; spacing:10
             Row {spacing:10
                 Tile {width:(hub.width-50)/2; height:68; label:"Network"; sub:hub.bar.info.network||"Offline"; action:"network"}
                 Tile {width:(hub.width-50)/2; height:68; label:"Settings"; sub:"Personalise Frost"; action:"settings"}
@@ -98,7 +85,7 @@ Window {
                     }
                 }
             }
-            Text {text:"Meta + Shift + F to return to Frost"; font.pixelSize:12; color:"#9cc0e7"; anchors.horizontalCenter:parent.horizontalCenter}
+            Text {text:"GNOME uses a separate console"; font.pixelSize:12; color:"#9cc0e7"; anchors.horizontalCenter:parent.horizontalCenter}
         }
     }
 }

@@ -12,12 +12,13 @@ Window {
     Shell.Window.scope: "frost-background"
     Shell.Window.exclusionZone: -1
     Shell.Window.keyboardInteractivity: Shell.Window.KeyboardInteractivityNone
-    width: Screen.width
-    height: Screen.height
+    width: Math.max(1, Math.min(16384, Screen.width))
+    height: Math.max(1, Math.min(16384, Screen.height))
     Image {
         anchors.fill: parent
-        sourceSize.width: Math.min(2560, Screen.width * Screen.devicePixelRatio)
+        sourceSize.width: Math.min(1600, Screen.width * Screen.devicePixelRatio)
         source: "Aurora.png"
+        cache: false
         fillMode: Image.PreserveAspectCrop
     }
 }

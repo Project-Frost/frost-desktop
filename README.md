@@ -29,9 +29,11 @@ frost-env status
 
 **Meta + Shift + F** returns to Frost. KDE Plasma replaces the Frost shell
 on the same KWin display. Open applications stay visible across that switch.
-KWin keeps running and gives each
-other compositor a separate D-Bus session in a fullscreen Wayland window.
-GNOME Shell uses Mutter Devkit. Applications stay in the desktop where
+Niri and Hyprland have separate D-Bus sessions in fullscreen Wayland windows.
+GNOME Shell runs as a native display server on tty8 via PAM and elogind.
+The installed system may ask for administrator authentication. Switch back
+to the original console with Ctrl+Alt+F1 on live media, or use the VT number
+printed by frost-env. Ctrl+Alt+F8 returns to GNOME. Applications stay in the desktop where
 they started. Returning to Frost hides the other desktop and keeps its
 applications in memory. Exit that desktop to release its resources.
 
@@ -39,12 +41,21 @@ The selection is saved when a window appears. Outside a Frost session the
 command saves a preference for the next Frost sign-in. Switching does not
 replace the compositor in an unrelated SDDM session.
 
+## Game Mode
+
+Open **Game Mode** from Games or run `frost-game`. Select a library with
+Left/Right or the shoulder buttons. Use the D-pad or left stick to select a
+title and A to launch. B or Escape exits. With a mouse, click a platform,
+a title, then Play. The launcher scans installed Steam manifests, RetroArch
+JSON playlists and local Game entries on startup. It ships no game content.
+Use `python3 tests/games.py` for the library fixtures.
+
 ## Installation
 
 Run `bash install.sh /target-root` on a Frost Linux desktop image.
 The shell uses KWin 6, Qt Quick, LayerShellQt, Kirigami, Plasma MPRIS,
 Python with PyGObject, PipeWire, WirePlumber and NetworkManager. The
-desktop image also provides Niri, Foot, Fuzzel, GNOME Shell, Mutter Devkit
+desktop image also provides Niri, Foot, Fuzzel, GNOME Shell, SDL2, GTK 3, RetroArch
 and Hyprland. Run `bash tests/commands.sh` to check CLI selection and staging.
 
 Session logs are in `~/.config/frost/`. The current window list, status and

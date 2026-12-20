@@ -13,7 +13,7 @@ Window {
     Shell.Window.scope: "frost-taskbar"
     Shell.Window.exclusionZone: 68
     Shell.Window.keyboardInteractivity: Shell.Window.KeyboardInteractivityNone
-    width: Screen.width - 24
+    width: Math.max(320, Math.min(16384, Screen.width) - 24)
     height: 68
     property var tasks: ({windows:[], active:"frost"})
     property var info: ({})
@@ -56,7 +56,12 @@ Window {
     Background { transientParent: null; visible: dock.tasks.active !== "kde" }
     Island { transientParent: null; visible: !dock.away }
     NotificationCenter { transientParent: null }
-    Hub { transientParent: null; bar: dock }
+    Loader {
+        active: !dock.away && dock.menu!==""
+        sourceComponent: dock.menu==="apps" ? start : controlPane
+        Component {id:start; Start {transientParent:null; bar:dock}}
+        Component {id:controlPane; Hub {transientParent:null; bar:dock}}
+    }
     Rectangle {
         anchors.fill: parent; anchors.bottomMargin: 10; radius: 19
         border.color: "#40bde1ff"

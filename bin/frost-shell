@@ -13,6 +13,12 @@ while IFS= read -r line; do
     case "$line" in
         "qml: launch:files"|"qml: launch:music"|"qml: launch:notes"|"qml: launch:calc"|"qml: launch:weather")
             frost-app "${line##*:}" </dev/null & ;;
+        "qml: launch:desktop:"*)
+            id=${line#qml: launch:desktop:}
+            if [[ $id =~ ^[[:alnum:]_][[:alnum:]_.+-]*\.desktop$ ]]; then
+                gtk-launch "$id" </dev/null &
+            fi ;;
+        "qml: launch:poweroff") loginctl poweroff & ;;
         "qml: launch:settings") systemsettings </dev/null & ;;
         "qml: launch:terminal") konsole </dev/null & ;;
         "qml: launch:launcher") krunner </dev/null & ;;
@@ -25,4 +31,14 @@ while IFS= read -r line; do
         "qml: task:"*) gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Activate "${line##*:}" & ;;
         *) printf '%s\n' "$line" ;;
     esac
-done < <(QML_XHR_ALLOW_FILE_READ=1 qml6 "$assets/Dock.qml" 2>&1)
+done < <(
+    # Qt may close the last layer surface while KWin has no active outputs.
+    # Preserve the compositor and application windows across console changes.
+    while [[ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]]; do
+        QML_XHR_ALLOW_FILE_READ=1 qml6 "$assets/Dock.qml" 2>&1 || true
+        sleep 1
+        while [[ -n ${XDG_SESSION_ID:-} && $(loginctl show-session "$XDG_SESSION_ID" -p Active --value 2>/dev/null) == no ]]; do
+            sleep 1
+        done
+    done
+)

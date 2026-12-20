@@ -27,7 +27,10 @@ STUB
 chmod +x "$tmp/gdbus"
 export FROST_BUS=test-host
 bash bin/frost-env change niri
-if bash bin/frost-env change gnome; then exit 1; fi
+printf '#!/bin/sh\nexit 1\n' >"$tmp/sudo"
+printf '#!/bin/sh\ntest "$1" = /usr/bin/frost-gnome-seat\n' >"$tmp/pkexec"
+chmod +x "$tmp/sudo" "$tmp/pkexec"
+bash bin/frost-env change gnome
 test "$(bash bin/frost-env status)" = frost
 bash install.sh "$tmp/root"
 test -x "$tmp/root/usr/bin/frost-app"

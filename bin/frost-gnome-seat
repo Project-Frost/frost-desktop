@@ -1,0 +1,43 @@
+#!/bin/bash
+# Dinit must start agetty outside the caller's elogind session.
+set -eu
+export PATH=/usr/bin
+[[ $EUID == 0 ]] || exit 1
+request=/run/frost-gnome-request
+if [[ ${1:-} == --login ]]; then
+    read -r uid vt <"$request"
+    rm -f "$request"
+    user=$(id -nu "$uid")
+    [[ $user =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || exit 1
+    marker=/run/frost-gnome-$uid
+    echo "$vt" >"$marker"
+    trap 'rm -f "$marker"; if [[ $(fgconsole) == 8 ]]; then chvt "$vt"; fi' EXIT
+    agetty --autologin "$user" --noclear tty8 linux
+    exit
+fi
+uid=${SUDO_UID:-${PKEXEC_UID:-}}
+[[ $uid =~ ^[1-9][0-9]*$ ]] || exit 1
+exec 9>/run/frost-gnome.lock
+flock -n 9 || exit 1
+activate() {
+    for sid in $(loginctl list-sessions --no-legend | awk -v u="$uid" '$2==u {print $1}'); do
+        if [[ $(loginctl show-session "$sid" -p TTY --value) == tty8 && -e /run/frost-gnome-$uid ]]; then
+            exec loginctl activate "$sid"
+        fi
+    done
+}
+activate
+vt=$(fgconsole)
+[[ $vt =~ ^[0-9]+$ && $vt != 8 ]] || exit 1
+if fuser -s /dev/tty8; then echo 'tty8 already in use' >&2; exit 1; fi
+trap 'rm -f "$request"' EXIT
+echo "$uid $vt" >"$request"
+dinitctl start frost-gnome
+# Wait for the new PAM session to initialise its input devices before activation.
+sleep 3
+for _ in {1..50}; do
+    sleep .2
+    activate
+done
+echo 'Could not start GNOME on tty8' >&2
+exit 1

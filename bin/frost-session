@@ -46,9 +46,12 @@ if [[ ! -f $dir/theme-v1 ]]; then
 fi
 kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled true
 export XDG_SESSION_DESKTOP=frost
-# KWin owns the only hardware session. Alternate desktops use nested Wayland.
+if [[ -f $dir/session && $(cat "$dir/session") == gnome ]]; then
+    exec frost-gnome
+fi
+# Only Niri and Hyprland run inside KWin.
 frost-statusd >"$dir/desktop.log" 2>&1 &
 broker=$!
 trap 'kill "$broker" 2>/dev/null || true' EXIT
 gdbus wait --session --timeout 8 org.frost.Desktop
-kwin_wayland --xwayland --no-kactivities --exit-with-session /usr/bin/frost-shell
+kwin_wayland --xwayland --no-kactivities /usr/bin/frost-shell

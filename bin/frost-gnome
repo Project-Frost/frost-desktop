@@ -1,0 +1,5 @@
+#!/bin/bash
+set -eu
+unset FROST_BUS FROST_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_DESKTOP
+export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=gnome
+exec dbus-run-session -- gnome-shell --wayland --display-server

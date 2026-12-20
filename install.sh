@@ -50,3 +50,20 @@ Terminal=false
 StartupWMClass=frost-$app
 END
 done
+cat >"$root/usr/share/applications/frost-game.desktop" <<'APP'
+[Desktop Entry]
+Type=Application
+Name=Game Mode
+Exec=/usr/bin/frost-game
+Icon=input-gaming
+Categories=Game;
+Keywords=Steam;RetroArch;Controller;
+APP
+install -Dm644 share/gnome-login.sh "$root/etc/profile.d/frost-gnome.sh"
+install -d "$root/etc/dinit.d"
+cat >"$root/etc/dinit.d/frost-gnome" <<'SERVICE'
+type = process
+command = /usr/bin/frost-gnome-seat --login
+depends-on = elogind
+restart = false
+SERVICE

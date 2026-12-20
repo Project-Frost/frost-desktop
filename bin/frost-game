@@ -1,0 +1,266 @@
+#!/usr/bin/python
+"""Frost Game Mode. Only scan local installed libraries while this window is open."""
+import ctypes as C
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+
+def library(home):
+    steam = shutil.which("steam")
+    retro = shutil.which("retroarch")
+    flat = shutil.which("flatpak")
+    data = home/".local/share"
+    config = home/".config"
+    for package, client in [("com.valvesoftware.Steam","Steam"), ("org.libretro.RetroArch","RetroArch")]:
+        if flat and any((p/"flatpak/app"/package/"current/active").exists()
+                        for p in (data, Path("/var/lib"))):
+            if client == "Steam" and not steam:
+                steam = [flat,"run",package]
+            if client == "RetroArch" and not retro:
+                retro = [flat,"run",package]
+    if steam:
+        cmd = [steam] if isinstance(steam,str) else steam
+        roots = {data/"Steam", home/".steam/steam",home/".var/app/com.valvesoftware.Steam/.local/share/Steam"}
+        for root in list(roots):
+            try:
+                vdf = (root/"steamapps/libraryfolders.vdf").read_text(errors="replace")
+                roots.update(Path(p) for p in re.findall(r'"path"\s+"(/[^"]+)"', vdf))
+            except OSError:
+                continue
+        seen = set()
+        for root in roots:
+            for manifest in (root/"steamapps").glob("appmanifest_*.acf"):
+                try:
+                    fields = dict(re.findall(r'"(\w+)"\s+"([^"]+)"',manifest.read_text(errors="replace")))
+                    app = fields["appid"]
+                    if app in seen or not app.isdecimal() or not int(fields["StateFlags"]) & 4:
+                        continue
+                    if fields["name"].startswith(("Proton ", "Steam Linux Runtime","Steamworks Common")):
+                        continue
+                    seen.add(app)
+                    yield "Steam",fields["name"],cmd+["-applaunch",app]
+                except (KeyError,ValueError,OSError):
+                    continue
+        yield "Steam","Open Steam",cmd
+    if retro:
+        cmd = [retro] if isinstance(retro,str) else retro
+        for base in (config,home/".var/app/org.libretro.RetroArch/config"):
+            for playlist in (base/"retroarch/playlists").glob("*.lpl"):
+                try:
+                    doc = json.loads(playlist.read_text(encoding="utf-8-sig"))
+                    for row in doc["items"]:
+                        rom = row["path"]
+                        if not Path(rom.split("#")[0]).is_file() or not os.path.isabs(rom):
+                            continue
+                        core = row.get("core_path")
+                        if core in (None,"","DETECT"):
+                            core = doc.get("default_core_path")
+                        args = ["-L",core] if core and os.path.isabs(core) and Path(core).is_file() else []
+                        yield "RetroArch",row.get("label") or Path(rom).stem,cmd+args+[rom]
+                except (TypeError,KeyError,ValueError,OSError,AttributeError):
+                    continue
+        yield "RetroArch","Open RetroArch",cmd
+
+
+class Pad:
+    def __init__(self):
+        self.lib = lib = C.CDLL("libSDL2-2.0.so.0")
+        lib.SDL_GameControllerOpen.restype = C.c_void_p
+        lib.SDL_GameControllerGetAxis.restype = C.c_int16
+        lib.SDL_SetHint(b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", b"1")
+        if lib.SDL_Init(0x2000):
+            raise OSError("SDL controller initialization failed")
+        self.device = None
+        self.last = None
+
+    def poll(self):
+        lib = self.lib
+        lib.SDL_PumpEvents()
+        lib.SDL_FlushEvents(0,65535)
+        if self.device and not lib.SDL_GameControllerGetAttached(self.device):
+            lib.SDL_GameControllerClose(self.device)
+            self.device = None
+        if not self.device:
+            for i in range(lib.SDL_NumJoysticks()):
+                if lib.SDL_IsGameController(i):
+                    self.device = C.c_void_p(lib.SDL_GameControllerOpen(i))
+                    if self.device:
+                        break
+        if not self.device:
+            return
+        for i,key in [(1,"Escape"),(4,"Escape"),(0,"Return"),(6,"Return"),(9,"Left"),(10,"Right"),
+                      (11,"Up"),(12,"Down"),(13,"Left"),(14,"Right")]:
+            if lib.SDL_GameControllerGetButton(self.device,i):
+                return key
+        for axis,keys in enumerate([("Left","Right"),("Up","Down")]):
+            value = lib.SDL_GameControllerGetAxis(self.device,axis)
+            if abs(value)>16000:
+                return keys[value>0]
+
+
+def main():
+    import gi
+    gi.require_version("Gtk","3.0")
+    gi.require_version("Gdk","3.0")
+    from gi.repository import Gtk,Gdk,GLib,Gio,GdkPixbuf
+    GLib.set_prgname("frost-game")
+    window = Gtk.Window(title="Frost Game Mode")
+    window.connect("destroy",lambda *_: Gtk.main_quit())
+    css = Gtk.CssProvider()
+    css.load_from_data(b"""
+    window {background:linear-gradient(125deg,#061328,#103d69 55%,#176584);}
+    label,button {color:#eefaff;font:16px sans-serif;}
+    button {background:#194268;box-shadow:none;border:1px solid transparent;border-radius:16px;padding:12px;}
+    button:hover {background:#336699;}
+    button.selected {background:#287eee;border-color:#81ceff;}
+    #title {font:bold 30px sans-serif;}
+    #hint {color:#b4ddff;font:14px sans-serif;}
+    #play {background:#bcf5ff;} #play label {color:#092542;font:bold 17px sans-serif;}
+    """)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),css,600)
+    def label(text,name):
+        widget = Gtk.Label(label=text,xalign=0)
+        widget.set_name(name)
+        widget.set_line_wrap(True)
+        return widget
+    def button(text,callback):
+        widget = Gtk.Button.new_with_label(text)
+        widget.set_can_focus(False)
+        widget.connect("clicked",lambda *_:callback())
+        return widget
+    items = list(library(Path.home()))
+    for app in Gio.AppInfo.get_all():
+        key = (app.get_id() or "").lower()
+        if app.should_show() and "Game" in (app.get_categories() or "").split(";") and not any(
+                n in key for n in ("frost-game","steam","retroarch")):
+            items.append(("Local",app.get_display_name(),app))
+    items.sort(key=lambda i:(i[1].startswith("Open "),i[1].casefold()))
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=18,margin=32)
+    window.add(panel)
+    top = Gtk.Box(spacing=16)
+    logo = "/usr/share/frost-desktop/logo.png"
+    if Path(logo).exists():
+        top.add(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(logo,42,42,True)))
+    top.pack_start(label("FROST    /    GAME MODE","hint"),True,True,0)
+    top.add(button("Exit to desktop   ×",window.destroy))
+    panel.add(top)
+    tabs = Gtk.Box(spacing=8)
+    panel.add(tabs)
+    body = Gtk.Box(spacing=36)
+    panel.pack_start(body,True,True,0)
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
+    scroll.set_size_request(240,110)
+    body.pack_start(scroll,True,True,0)
+    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5)
+    scroll.add(rows)
+    detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=14,valign=Gtk.Align.CENTER)
+    body.pack_start(detail,True,True,0)
+    platform,title = label("","hint"),label("","title")
+    icon = Gtk.Image.new_from_icon_name("input-gaming", Gtk.IconSize.DIALOG)
+    icon.set_pixel_size(88)
+    icon.set_halign(Gtk.Align.START)
+    detail.add(icon)
+    detail.add(platform)
+    detail.add(title)
+    play = button("▶    Play",lambda:launch())
+    play.set_name("play")
+    detail.add(play)
+    hint = label("← →   Library       ↑ ↓   Browse       A / Enter   Play       B / Esc   Exit","hint")
+    panel.add(hint)
+    names = ["All games","Steam","RetroArch","Local"]
+    tab = selected = 0
+    games = []
+
+    def launch():
+        if not games:
+            return
+        target = games[selected][2]
+        try:
+            if isinstance(target,list):
+                subprocess.Popen(target)
+            else:
+                target.launch([],None)
+            window.iconify()
+        except (OSError,GLib.Error) as error:
+            hint.set_text(str(error))
+
+    def highlight(box,index):
+        for i,widget in enumerate(box.get_children()):
+            ctx = widget.get_style_context()
+            (ctx.add_class if i==index else ctx.remove_class)("selected")
+
+    def choose(i):
+        nonlocal selected
+        selected = i
+        highlight(rows,i)
+        source = games[i][0] if games else names[tab]
+        icon.set_from_icon_name({"Steam":"steam","RetroArch":"retroarch"}.get(source,"input-gaming"), Gtk.IconSize.DIALOG)
+        if not Gtk.IconTheme.get_default().has_icon({"Steam":"steam","RetroArch":"retroarch"}.get(source,"input-gaming")):
+            icon.set_from_icon_name("input-gaming",Gtk.IconSize.DIALOG)
+        platform.set_text(games[i][0].upper() if games else "YOUR LIBRARY")
+        title.set_text(games[i][1] if games else [
+            "Install Steam or RetroArch, or add a local game.",
+            "Install Steam and download a game.",
+            "Import your games into a RetroArch playlist.",
+            "Install a game with a desktop shortcut."][tab])
+        play.set_visible(bool(games))
+        if games:
+            region = rows.get_children()[i].get_allocation()
+            scroll.get_vadjustment().clamp_page(region.y,region.y+region.height)
+
+    def switch(index):
+        nonlocal tab,games
+        tab = index%len(names)
+        highlight(tabs,tab)
+        games = [row for row in items if not tab or row[0]==names[tab]]
+        for old in rows.get_children():
+            old.destroy()
+        for i,(_,name,_) in enumerate(games):
+            row = button(name,lambda i=i:choose(i))
+            row.get_child().set_ellipsize(3)
+            row.get_child().set_xalign(0)
+            rows.add(row)
+        rows.show_all()
+        scroll.get_vadjustment().set_value(0)
+        choose(0)
+
+    def action(key):
+        if key == "Escape":
+            window.destroy()
+        elif key in ("Return","KP_Enter"):
+            launch()
+        elif key in ("Left","Right"):
+            switch(tab+(1 if key=="Right" else -1))
+        elif games and key in ("Up","Down"):
+            choose((selected+(1 if key=="Down" else -1))%len(games))
+        else:
+            return False
+        return True
+
+    for i,name in enumerate(names):
+        tabs.add(button(name,lambda i=i:switch(i)))
+    window.connect("key-press-event",lambda w,e:action(Gdk.keyval_name(e.keyval)))
+    window.fullscreen()
+    window.show_all()
+    switch(0)
+    try:
+        pad = Pad()
+        def tick():
+            key = pad.poll()
+            if key and key!=pad.last and window.is_active():
+                action(key)
+            pad.last = key
+            return True
+        GLib.timeout_add(40,tick)
+    except OSError:
+        hint.set_text("Controller unavailable   ·   Use arrows, Enter and Esc")
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
