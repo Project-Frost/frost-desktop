@@ -33,8 +33,6 @@ if fuser -s /dev/tty8; then echo 'tty8 already in use' >&2; exit 1; fi
 trap 'rm -f "$request"' EXIT
 echo "$uid $vt" >"$request"
 dinitctl start frost-gnome
-# Wait for the new PAM session to initialise its input devices before activation.
-sleep 3
 for _ in {1..50}; do
     sleep .2
     activate

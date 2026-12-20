@@ -1,5 +1,16 @@
 #!/bin/bash
 set -eu
+# Mutter needs an active VT at startup to acquire the input devices.
+if [[ $(tty) == /dev/tty8 && -e /run/frost-gnome-$UID ]]; then
+    for _ in {1..100}; do
+        if [[ $(loginctl show-session "$XDG_SESSION_ID" -p Active --value) == yes &&
+              $(cat /sys/class/tty/tty0/active) == tty8 ]]; then
+            break
+        fi
+        sleep .1
+    done
+    [[ $(cat /sys/class/tty/tty0/active) == tty8 ]] || exit 1
+fi
 unset FROST_BUS FROST_DESKTOP WAYLAND_DISPLAY DISPLAY XDG_SESSION_DESKTOP
 export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=gnome
 exec dbus-run-session -- gnome-shell --wayland --display-server
