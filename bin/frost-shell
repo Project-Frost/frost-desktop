@@ -8,21 +8,6 @@ assets=/usr/share/frost-desktop
 mkdir -p "$dir"
 exec >>"$dir/shell.log" 2>&1
 
-# One-shot Plasma layout patch: drop the stock panel, point wallpaper at ours.
-if [[ ! -e $dir/layout-v2 ]]; then
-    for _ in {1..100}; do
-        if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "print(panels().length)" >/dev/null 2>&1; then
-            if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$assets/layout.js")"; then
-                touch "$dir/layout-v2"
-                sleep 3
-                plasmashell --replace &
-                break
-            fi
-        fi
-        sleep 1
-    done
-fi
-
 # Background status collector — writes /run/user/$UID/frost/status.json for the pill.
 if ! pgrep -u "$UID" -f 'frost-statusd$' >/dev/null; then
     /usr/bin/frost-statusd &
@@ -34,7 +19,34 @@ run_qml() {
     pgrep -u "$UID" -f "qml6 .*$1" >/dev/null && return
     qml6 "$assets/$1" >>"$dir/$1.log" 2>&1 &
 }
-run_qml Dock.qml
-run_qml Status.qml
-run_qml NotificationCenter.qml
-exec qml6 "$assets/Island.qml"
+run_qml Background.qml
+# Only dispatch known actions from the dock. Never evaluate QML log text.
+(
+    while IFS= read -r line; do
+        case "$line" in
+            "qml: launch:files"|"qml: launch:music"|"qml: launch:notes"|"qml: launch:calc"|"qml: launch:weather")
+                frost-app "${line##*:}" </dev/null & ;;
+            "qml: launch:settings") systemsettings </dev/null & ;;
+            "qml: launch:terminal") konsole </dev/null & ;;
+            "qml: launch:launcher") krunner </dev/null & ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < <(qml6 "$assets/Dock.qml" 2>&1)
+) &
+QML_XHR_ALLOW_FILE_READ=1 run_qml Status.qml
+QML_XHR_ALLOW_FILE_READ=1 run_qml NotificationCenter.qml
+run_qml Island.qml
+
+# One-shot Plasma layout patch: drop the stock panel, point wallpaper at ours.
+if [[ ! -e $dir/layout-v2 ]]; then
+    for _ in {1..100}; do
+        if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "print(panels().length)" >/dev/null 2>&1; then
+            if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$assets/layout.js")"; then
+                touch "$dir/layout-v2"
+                break
+            fi
+        fi
+        sleep 1
+    done
+fi
+wait

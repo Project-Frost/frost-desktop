@@ -3,6 +3,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
+import QtCore
 import org.kde.layershell as Shell
 
 Window {
@@ -46,7 +47,7 @@ Window {
         }
         // XDG_CACHE_HOME expansion would need a QML env read; fall back to the
         // common path. frost-statusd writes to both locations.
-        req.open("GET", "file:///run/user/" + 1000 + "/frost/status.json", true)
+        req.open("GET", StandardPaths.writableLocation(StandardPaths.RuntimeLocation) + "/frost/status.json", true)
         req.send()
     }
     Timer {

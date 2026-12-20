@@ -13,9 +13,9 @@ case "$session" in
 esac
 export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE FROST_DESKTOP=1
 mkdir -p "$dir"
-# Non-accelerated QEMU has no render node. Avoid LLVM shader compilation.
-if ! compgen -G '/dev/dri/renderD*' >/dev/null; then
-    export QT_QUICK_BACKEND=software
+# Virtio also exposes a render node with virgl disabled.
+if grep -qs '^QEMU' /sys/class/dmi/id/sys_vendor || ! compgen -G '/dev/dri/renderD*' >/dev/null; then
+    export QT_QUICK_BACKEND=software LP_NUM_THREADS=1
 fi
 # dinit does not run systemd user socket units.
 if [[ -n ${XDG_RUNTIME_DIR:-} && ! -S $XDG_RUNTIME_DIR/pipewire-0 ]]; then

@@ -3,7 +3,10 @@
 A Plasma 6 Wayland session with a custom LunariaOS-inspired shell:
 
 - **Dock** (bottom centre) — translucent rounded pill with a Frost logo and
-  six app launchers (files, music, calculator, image viewer, settings).
+  shortcuts for Files, Music, Weather, Notes, Calculator, Konsole and
+  System Settings. Click the logo to open KRunner. The dock and a background
+  layer start independently of the Plasma layout so they can be used while
+  the first activity loads.
 - **Status pill** (bottom right) — network, sound, battery and date/time
   rendered from `/run/user/$UID/frost/status.json` (kept fresh by
   `frost-statusd`).

@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
 import org.kde.layershell as Shell
 
 Window {
@@ -16,21 +17,20 @@ Window {
     Shell.Window.margins.bottom: 18
     Shell.Window.keyboardInteractivity: Shell.Window.KeyboardInteractivityNone
 
-    // Each entry: icon name (freedesktop) or absolute path, and the desktop
-    // file to hand off to KIO. "sep" draws a thin divider.
     readonly property var items: [
-        { kind: "logo",   icon: "/usr/share/frost-desktop/logo.png", entry: "" },
-        { kind: "sep",    icon: "",                                  entry: "" },
-        { kind: "app",    icon: "system-file-manager",               entry: "frost-files.desktop" },
-        { kind: "app",    icon: "audio-x-generic",                   entry: "frost-music.desktop" },
-        { kind: "app",    icon: "accessories-calculator",            entry: "frost-calc.desktop" },
-        { kind: "app",    icon: "image-x-generic",                   entry: "org.kde.gwenview.desktop" },
-        { kind: "app",    icon: "preferences-system",                entry: "systemsettings.desktop" }
+        { kind: "logo", icon: "logo.png", entry: "launcher" },
+        { kind: "sep", icon: "", entry: "" },
+        { icon: "system-file-manager", entry: "files" },
+        { icon: "audio-x-generic", entry: "music" },
+        { icon: "weather-clear", entry: "weather" },
+        { icon: "accessories-text-editor", entry: "notes" },
+        { icon: "accessories-calculator", entry: "calc" },
+        { icon: "utilities-terminal", entry: "terminal" },
+        { icon: "preferences-system", entry: "settings" }
     ]
-
-    readonly property int cell: 54
-    readonly property int pad:  12
-    width:  pad*2 + items.length*cell + 8*(items.length - 1)
+    readonly property int cell: Math.max(26, Math.min(50, (Screen.width - 580) / 8))
+    readonly property int pad: 10
+    width: pad*2 + (items.length - 1)*(cell + 8) + 2
     height: cell + pad*2
 
     Rectangle {
@@ -66,23 +66,17 @@ Window {
                         color: hover.containsMouse ? "#22ffffff" : "transparent"
                         Behavior on color { ColorAnimation { duration: 120 } }
 
-                        Image {
+                        Kirigami.Icon {
                             anchors.centerIn: parent
-                            width: 36; height: 36
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                            source: modelData.kind === "logo"
-                                ? "file://" + modelData.icon
-                                : ("image://icon/" + modelData.icon)
+                            width: dock.cell * 0.76; height: width
+                            source: modelData.kind === "logo" ? Qt.resolvedUrl("logo.png") : modelData.icon
                         }
                         MouseArea {
                             id: hover
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            // KIO resolves the applications: scheme in Plasma; the
-                            // session falls back to xdg-open via desktop-file-utils.
-                            onClicked: if (modelData.entry !== "") Qt.openUrlExternally("applications:" + modelData.entry)
+                            onClicked: console.log("launch:" + modelData.entry)
                         }
                     }
                 }
