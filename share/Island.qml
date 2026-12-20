@@ -17,17 +17,17 @@ Window {
     property string clock: Qt.formatTime(new Date(), "hh:mm")
     Media.Mpris2Model { id: sources }
     readonly property var player: sources.currentPlayer
-    width: expanded ? 340 : (player ? 238 : 174)
-    height: expanded ? 119 : 46
-    Timer { interval: 1000; repeat: true; running: true; onTriggered: island.clock = Qt.formatTime(new Date(), "hh:mm") }
+    width: expanded ? 340 : (player ? 250 : 184)
+    height: expanded ? 119 : 52
+    Timer { interval: 3000; repeat: true; running: true; onTriggered: island.clock = Qt.formatTime(new Date(), "hh:mm") }
     Timer { id: closeTimer; interval: 9000; onTriggered: island.expanded = false }
     Rectangle {
         anchors.fill: parent
-        anchors.margins: 5
-        color: "#f20a101d"; radius: 19; border.color: "#344152"
+        anchors.margins: 8
+        color: "#f30a1325"; radius: 19; border.color: "#557399"
         Row {
             x: 13; y: 7; spacing: 9
-            Image { source: island.player && island.player.artUrl ? island.player.artUrl : "logo.png"; width: 22; height: 22; fillMode: Image.PreserveAspectFit }
+            Image { source: island.player && island.player.artUrl ? island.player.artUrl : "logo.png"; sourceSize.width: 64; width: 22; height: 22; fillMode: Image.PreserveAspectFit }
             Text {
                 text: island.player ? (island.player.track || island.player.identity) : "Frost   " + island.clock
                 color: "white"; font.pixelSize: 13; font.bold: true; height: 22

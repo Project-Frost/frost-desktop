@@ -18,7 +18,7 @@ Window {
     Shell.Window.layer: Shell.Window.LayerTop
     Shell.Window.scope: "frost-notifications"
     Shell.Window.exclusionZone: 0
-    Shell.Window.margins.bottom: 74   // sits just above the Status pill
+    Shell.Window.margins.bottom: 10
     Shell.Window.margins.right: 18
     Shell.Window.keyboardInteractivity: Shell.Window.KeyboardInteractivityNone
 

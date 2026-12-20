@@ -26,14 +26,11 @@ Type=Application
 Exec=/usr/bin/frost-session
 DesktopNames=KDE
 END
-cat >"$root/etc/xdg/autostart/frost-shell.desktop" <<'END'
-[Desktop Entry]
-Type=Application
-Name=Frost Shell
-Comment=Dock, status pill, notifications, media island
-OnlyShowIn=KDE;
-Exec=/usr/bin/frost-shell
-END
+install -d "$root/usr/share/frost-desktop/icons"
+install -m644 share/icons/*.svg "$root/usr/share/frost-desktop/icons/"
+script="$root/usr/share/kwin/scripts/frosttasks"
+install -Dm644 share/layout.js "$script/contents/code/main.js"
+install -Dm644 share/metadata.json "$script/metadata.json"
 for app in files weather notes calc music; do
     case $app in
         files) icon=system-file-manager;;

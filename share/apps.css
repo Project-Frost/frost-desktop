@@ -21,3 +21,13 @@ textview, text { background: #fff; font-size: 17px; }
 .sky .display { font-size: 72px; }
 .tileinfo { border-radius: 20px; background: rgba(15,35,67,.37); padding: 22px; }
 .tileinfo label { font-weight: 600; }
+headerbar { background: linear-gradient(#ffffff,#f0f5fc); padding: 8px 14px; }
+headerbar button.titlebutton { border-radius: 50%; min-width: 13px; min-height: 13px; padding: 1px; border: 0; margin: 0 2px; }
+headerbar button.close { background: #ff625e; }
+headerbar button.minimize { background: #ffc044; }
+headerbar button.maximize { background: #32cc70; }
+headerbar button.titlebutton image { opacity: 0; }
+headerbar button.titlebutton:hover image { opacity: .8; }
+.pane { background: linear-gradient(140deg,#e1efff,#edf1ff); border-right: 1px solid #d5e3f3; }
+.pane button { background: transparent; border: 0; }
+.pane button:hover { background: rgba(99,165,255,.2); }

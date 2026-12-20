@@ -16,6 +16,7 @@ Window {
     height: Screen.height
     Image {
         anchors.fill: parent
+        sourceSize.width: Math.min(2560, Screen.width * Screen.devicePixelRatio)
         source: "Aurora.png"
         fillMode: Image.PreserveAspectCrop
     }

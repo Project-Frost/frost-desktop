@@ -1,77 +1,243 @@
 #!/usr/bin/python
-"""Frost Desktop status collector.
+"""Session-local KWin bridge and status provider for Frost Desktop."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from gi.repository import Gio, GLib
 
-Refreshes /run/user/$UID/frost/status.json every two seconds with the fields
-the Status.qml pill reads: wifi (SSID), online (bool), battery (%), charging,
-sound (%), muted. Keeps a long tail of notifications in a sibling ndjson file
-so NotificationCenter.qml has something to show on cold start.
-"""
-import json, os, pathlib, subprocess, time
+RUN = Path(os.environ["XDG_RUNTIME_DIR"]) / "frost"
+RUN.mkdir(exist_ok=True, mode=0o700)
+CONFIG = Path(os.getenv("XDG_CONFIG_HOME", Path.home()/".config")) / "frost"
+CONFIG.mkdir(parents=True, exist_ok=True)
+SESSION = CONFIG / "session"
+COMMANDS = {"kde": ["plasmashell"], "niri": ["niri"], "hyprland": ["Hyprland"],
+            "gnome": ["gnome-shell", "--devkit", "--wayland", "--no-x11"]}
+XML = """<node><interface name="org.frost.Desktop">
+<method name="Ready"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
+<method name="Windows"><arg type="s" direction="in"/></method>
+<method name="Next"><arg type="s" direction="out"/></method>
+<method name="Switch"><arg type="s" direction="in"/></method>
+<method name="Activate"><arg type="s" direction="in"/></method>
+<method name="Launch"><arg type="s" direction="in"/></method>
+</interface></node>"""
 
-UID = os.getuid()
-RUN = pathlib.Path(f"/run/user/{UID}/frost")
-RUN.mkdir(parents=True, exist_ok=True)
-STATUS = RUN / "status.json"
-STATUS_TMP = RUN / "status.json.tmp"
+
+def atomic(path, text):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
 
 
-def read(path, default=None):
+def read(path):
     try:
-        return pathlib.Path(path).read_text().strip()
+        return path.read_text().strip()
     except OSError:
-        return default
-
-
-def shell(cmd):
-    try:
-        return subprocess.run(cmd, shell=True, capture_output=True, text=True,
-                              timeout=2).stdout.strip()
-    except subprocess.TimeoutExpired:
         return ""
 
 
-def battery():
-    for name in sorted(os.listdir("/sys/class/power_supply")):
-        p = pathlib.Path("/sys/class/power_supply") / name
-        if (p / "capacity").exists():
-            pct = int(read(p / "capacity", "0") or 0)
-            charging = (read(p / "status", "") or "").lower() == "charging"
-            return pct, charging
-    return 100, False
+def output(*args):
+    try:
+        return subprocess.run(args, timeout=2, capture_output=True, text=True,
+                              env=dict(os.environ, LC_ALL="C")).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
 
 
-def wifi():
-    ssid = shell("iwctl station list 2>/dev/null | awk '/connected/{print $2; exit}'")
-    if not ssid:
-        ssid = shell("nmcli -t -f active,ssid dev wifi 2>/dev/null | awk -F: '/^yes:/{print $2; exit}'")
-    return ssid, bool(ssid)
-
-
-def sound():
-    vol = shell("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | awk '/Volume:/{print $5; exit}'")
-    muted = shell("pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null")
-    return vol.rstrip('%') or "100", "yes" in muted
-
-
-def snapshot():
-    bat, charging = battery()
-    ssid, online = wifi()
-    vol, muted = sound()
-    return {
-        "battery": bat, "charging": charging,
-        "wifi": ssid, "online": online,
-        "sound": int(vol) if vol.isdigit() else 100, "muted": muted,
-        "ts": int(time.time()),
-    }
-
-
-def main():
+def monitor():
     while True:
-        data = snapshot()
-        STATUS_TMP.write_text(json.dumps(data))
-        STATUS_TMP.replace(STATUS)
-        time.sleep(2)
+        battery = None
+        charging = False
+        for p in Path("/sys/class/power_supply").glob("*"):
+            value = read(p/"capacity")
+            if value.isdigit() and read(p/"type") == "Battery":
+                battery, charging = int(value), read(p/"status") == "Charging"
+                break
+        vol = output("wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@")
+        try:
+            level = round(float(vol.split()[1])*100)
+        except (ValueError, IndexError):
+            level = None
+        network = output("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", "--active")
+        network = next((s.rsplit(":", 1)[0] for s in network.splitlines()
+                        if not s.endswith(":loopback")), "")
+        memory = {s.split(":")[0]: int(s.split()[1]) for s in Path("/proc/meminfo").read_text().splitlines()}
+        atomic(RUN/"status.json", json.dumps(dict(battery=battery, charging=charging,
+               network=network, sound=level, muted="MUTED" in vol,
+               mem=(memory["MemTotal"]-memory["MemAvailable"])//1024)))
+        time.sleep(4)
+
+
+def child_window(window, proc):
+    try:
+        return window["pid"] > 0 and os.getpgid(window["pid"]) == proc.pid
+    except (ProcessLookupError, PermissionError):
+        return False
+
+
+class Desktop:
+    def __init__(self):
+        self.windows = []
+        self.guests = {}
+        self.plasma = None
+        self.plasma_ready = False
+        self.active = "frost"
+        self.pending = self.waiter = None
+        self.queue = []
+        self.publish()
+        GLib.timeout_add_seconds(1, self.check)
+
+    def publish(self):
+        atomic(RUN/"tasks.json", json.dumps({"windows": self.windows, "active": self.active,
+                                            "guests": list(self.guests)}))
+
+    def send(self, **action):
+        if self.waiter:
+            invocation, self.waiter = self.waiter, None
+            invocation.return_value(GLib.Variant("(s)", (json.dumps(action),)))
+        elif action:
+            self.queue.append(action)
+
+    def finish(self, name):
+        if name != "kde" and self.plasma is not None:
+            if self.plasma.poll() is None:
+                self.plasma.terminate()
+            self.plasma = None
+            self.plasma_ready = False
+        selected = self.guests.get(name, {}).get("id", "")
+        self.active = name
+        self.send(id=selected, full=True, hide=[g["id"] for n,g in self.guests.items()
+                                               if n != name and g["id"]])
+        atomic(SESSION, name+"\n")
+        if self.pending:
+            _, inv, _ = self.pending
+            self.pending = None
+            if inv:
+                inv.return_value(None)
+        self.publish()
+
+    def fail(self, reason):
+        if self.pending:
+            _, inv, _ = self.pending
+            self.pending = None
+            if inv:
+                inv.return_dbus_error("org.frost.Desktop.Unavailable", reason)
+        subprocess.Popen(["frost-notify", "Frost Desktop", reason])
+
+    def switch(self, name, inv=None):
+        if self.pending:
+            self.fail("Previous desktop request cancelled.")
+        self.pending = name, inv, time.monotonic()+30
+        if name == "frost" or (name in self.guests and self.guests[name]["id"]):
+            self.finish(name)
+            return
+        if name not in COMMANDS or not shutil.which(COMMANDS[name][0]):
+            self.fail("Desktop unavailable. Install it with frost-env change.")
+            return
+        if name == "kde":
+            # Plasma and Frost can use the same KWin display and application windows.
+            if self.plasma is None:
+                env = dict(os.environ, KDE_FULL_SESSION="true", KDE_SESSION_VERSION="6",
+                           XDG_SESSION_DESKTOP="KDE")
+                self.plasma = subprocess.Popen(["plasmashell"], env=env)
+            if self.plasma_ready:
+                self.finish("kde")
+            return
+        if name not in self.guests:
+            env = dict(os.environ, XDG_CURRENT_DESKTOP={"gnome":"GNOME","hyprland":"Hyprland","niri":"niri"}[name],
+                       XDG_SESSION_DESKTOP=name)
+            for key in ("FROST_DESKTOP","KDE_FULL_SESSION","KDE_SESSION_VERSION","QT_QUICK_BACKEND"):
+                env.pop(key, None)
+            if name == "hyprland":
+                env["AQ_BACKEND"] = "wayland"
+            proc = subprocess.Popen(["dbus-run-session", "--", *COMMANDS[name]],
+                                    start_new_session=True, env=env)
+            self.guests[name] = dict(proc=proc, id="")
+
+    def check(self):
+        if self.plasma is not None and self.plasma.poll() is not None:
+            self.plasma = None
+            self.plasma_ready = False
+            if self.pending and self.pending[0] == "kde":
+                self.fail("Plasma could not start. Frost is still running.")
+            if self.active == "kde":
+                self.finish("frost")
+        if self.waiter and time.monotonic() > self.deadline:
+            self.send()
+        for name, guest in list(self.guests.items()):
+            if guest["proc"].poll() is not None:
+                del self.guests[name]
+                if self.pending and self.pending[0] == name:
+                    self.fail(name+" could not start. Frost is still running.")
+                if self.active == name:
+                    self.active = "frost"
+                    atomic(SESSION, "frost\n")
+                self.publish()
+        if self.pending and time.monotonic() > self.pending[2]:
+            if self.pending[0] == "kde" and self.plasma is not None:
+                self.plasma.terminate()
+                self.plasma = None
+            self.fail("No desktop window appeared within 30 seconds.")
+        return True
+
+    def plasma_started(self, bus, name, owner):
+        if self.plasma is not None and self.plasma.poll() is None:
+            self.plasma_ready = True
+            if self.pending and self.pending[0] == "kde":
+                self.finish("kde")
+
+    def method(self, bus, sender, path, interface, method, params, inv):
+        args = params.unpack()
+        if method == "Next":
+            if self.waiter:
+                self.send()
+            self.waiter = inv
+            self.deadline = time.monotonic()+8
+            if self.queue:
+                self.send(**self.queue.pop(0))
+            return
+        if method == "Ready":
+            os.environ["WAYLAND_DISPLAY"], os.environ["DISPLAY"] = args
+            name = read(SESSION)
+            if name in COMMANDS:
+                self.switch(name)
+        elif method == "Windows":
+            self.windows = json.loads(args[0])
+            for name, guest in self.guests.items():
+                for w in self.windows:
+                    if child_window(w, guest["proc"]):
+                        guest["id"] = w["id"]
+                        if self.pending and self.pending[0] == name:
+                            self.finish(name)
+                        break
+            self.publish()
+        elif method == "Switch":
+            self.switch(args[0], inv)
+            return
+        elif method == "Activate":
+            for name, guest in self.guests.items():
+                if guest["id"] == args[0]:
+                    self.switch(name, inv)
+                    return
+            if any(w["id"] == args[0] for w in self.windows):
+                self.send(id=args[0], toggle=True)
+        elif method == "Launch" and args[0] in ("launcher","terminal"):
+            subprocess.Popen(["krunner" if args[0]=="launcher" else "konsole"])
+        inv.return_value(None)
 
 
 if __name__ == "__main__":
-    main()
+    desktop = Desktop()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    bus.register_object("/Desktop", Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0], desktop.method)
+    owner = Gio.bus_own_name_on_connection(bus, "org.frost.Desktop", Gio.BusNameOwnerFlags.NONE)
+    Gio.bus_watch_name_on_connection(bus, "org.kde.plasmashell", Gio.BusNameWatcherFlags.NONE,
+                                     desktop.plasma_started, None)
+    threading.Thread(target=monitor, daemon=True).start()
+    loop = GLib.MainLoop()
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    loop.run()

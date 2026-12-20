@@ -4,22 +4,32 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 export XDG_CONFIG_HOME=$tmp PATH="$tmp:$PATH"
-for name in niri Hyprland gnome-session startplasma-wayland; do
-    printf '#!/bin/sh\necho "%s"\n' "$name" >"$tmp/$name"
+unset FROST_BUS
+for name in niri Hyprland gnome-shell kwin_wayland plasmashell; do
+    printf '#!/bin/sh\nexit 0\n' >"$tmp/$name"
     chmod +x "$tmp/$name"
 done
-for name in gnome niri hyprland; do
+for name in gnome niri hyprland kde; do
     bash bin/frost-env change "$name"
     test "$(bash bin/frost-env status)" = "$name"
-    case $name in
-        gnome) test "$(bash bin/frost-session)" = gnome-session ;;
-        hyprland) test "$(bash bin/frost-session)" = Hyprland ;;
-        niri) test "$(bash bin/frost-session)" = niri ;;
-    esac
+done
+for alias in plasma kde-plasma; do
+    bash bin/frost-env change "$alias"
+    test "$(bash bin/frost-env status)" = kde
 done
 bash bin/frost-env setdefault
 ! bash bin/frost-env change unknown
 test "$(bash bin/frost-env status)" = frost
+cat >"$tmp/gdbus" <<'STUB'
+#!/bin/bash
+[[ $DBUS_SESSION_BUS_ADDRESS == test-host && ${!#} == niri ]]
+STUB
+chmod +x "$tmp/gdbus"
+export FROST_BUS=test-host
+bash bin/frost-env change niri
+if bash bin/frost-env change gnome; then exit 1; fi
+test "$(bash bin/frost-env status)" = frost
 bash install.sh "$tmp/root"
 test -x "$tmp/root/usr/bin/frost-app"
-test -s "$tmp/root/usr/share/frost-desktop/Aurora.png"
+test -s "$tmp/root/usr/share/frost-desktop/icons/files.svg"
+test -s "$tmp/root/usr/share/kwin/scripts/frosttasks/contents/code/main.js"

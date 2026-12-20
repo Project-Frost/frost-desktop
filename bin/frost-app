@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 import gi
+gi.require_version("Gdk", "3.0")
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 
@@ -113,7 +114,7 @@ class Window(Gtk.Window):
                     continue
                 tile = style(Gtk.Button(), "tile")
                 box = Gtk.Box(orientation=V, spacing=7)
-                pic = Gtk.Image.new_from_icon_name("folder" if path.is_dir() else "text-x-generic", Gtk.IconSize.DIALOG)
+                pic = Gtk.Image.new_from_file(str(ASSETS/"icons/files.svg")) if path.is_dir() else Gtk.Image.new_from_icon_name("text-x-generic", Gtk.IconSize.DIALOG)
                 pic.set_pixel_size(66)
                 box.add(pic)
                 box.add(Gtk.Label(label=path.name, max_width_chars=14, ellipsize=Pango.EllipsizeMode.MIDDLE))

@@ -1,52 +1,28 @@
 #!/bin/bash
-# Frost Desktop shell — brings up the dock, status pill, notification centre
-# and the top "island" media widget. Runs after the Plasma session is up.
 set -eu
 [[ ${FROST_DESKTOP:-} == 1 ]] || exit 0
 dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
 assets=/usr/share/frost-desktop
 mkdir -p "$dir"
 exec >>"$dir/shell.log" 2>&1
-
-# Background status collector — writes /run/user/$UID/frost/status.json for the pill.
-if ! pgrep -u "$UID" -f 'frost-statusd$' >/dev/null; then
-    /usr/bin/frost-statusd &
-fi
-
-# Layer-shell windows: Dock, Status, NotificationCenter, Island.
-# Each runs as its own qml6 process so a crash in one does not take the shell.
-run_qml() {
-    pgrep -u "$UID" -f "qml6 .*$1" >/dev/null && return
-    qml6 "$assets/$1" >>"$dir/$1.log" 2>&1 &
-}
-run_qml Background.qml
-# Only dispatch known actions from the dock. Never evaluate QML log text.
-(
-    while IFS= read -r line; do
-        case "$line" in
-            "qml: launch:files"|"qml: launch:music"|"qml: launch:notes"|"qml: launch:calc"|"qml: launch:weather")
-                frost-app "${line##*:}" </dev/null & ;;
-            "qml: launch:settings") systemsettings </dev/null & ;;
-            "qml: launch:terminal") konsole </dev/null & ;;
-            "qml: launch:launcher") krunner </dev/null & ;;
-            *) printf '%s\n' "$line" ;;
-        esac
-    done < <(qml6 "$assets/Dock.qml" 2>&1)
-) &
-QML_XHR_ALLOW_FILE_READ=1 run_qml Status.qml
-QML_XHR_ALLOW_FILE_READ=1 run_qml NotificationCenter.qml
-run_qml Island.qml
-
-# One-shot Plasma layout patch: drop the stock panel, point wallpaper at ours.
-if [[ ! -e $dir/layout-v2 ]]; then
-    for _ in {1..100}; do
-        if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "print(panels().length)" >/dev/null 2>&1; then
-            if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$assets/layout.js")"; then
-                touch "$dir/layout-v2"
-                break
-            fi
-        fi
-        sleep 1
-    done
-fi
-wait
+dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE FROST_BUS
+/usr/lib/polkit-kde-authentication-agent-1 &
+gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Ready "$WAYLAND_DISPLAY" "${DISPLAY:-}"
+# Only the trusted shell can read its runtime files. Never execute arbitrary log text.
+while IFS= read -r line; do
+    case "$line" in
+        "qml: launch:files"|"qml: launch:music"|"qml: launch:notes"|"qml: launch:calc"|"qml: launch:weather")
+            frost-app "${line##*:}" </dev/null & ;;
+        "qml: launch:settings") systemsettings </dev/null & ;;
+        "qml: launch:terminal") konsole </dev/null & ;;
+        "qml: launch:launcher") krunner </dev/null & ;;
+        "qml: launch:network") systemsettings kcm_networkmanagement </dev/null & ;;
+        "qml: launch:mute") wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle & ;;
+        "qml: launch:up") wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+ & ;;
+        "qml: launch:down") wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- & ;;
+        "qml: launch:lock") loginctl lock-session & ;;
+        "qml: launch:kde"|"qml: launch:niri"|"qml: launch:gnome"|"qml: launch:hyprland"|"qml: launch:frost") frost-env change "${line##*:}" </dev/null & ;;
+        "qml: task:"*) gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Activate "${line##*:}" & ;;
+        *) printf '%s\n' "$line" ;;
+    esac
+done < <(QML_XHR_ALLOW_FILE_READ=1 qml6 "$assets/Dock.qml" 2>&1)

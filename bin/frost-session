@@ -1,18 +1,26 @@
 #!/bin/bash
 set -eu
 dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
-session=frost
-if [[ -f $dir/session ]]; then read -r session <"$dir/session" || session=frost; fi
-export XDG_SESSION_TYPE=wayland
-case "$session" in
-    gnome) export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome; exec gnome-session --session=gnome;;
-    niri) export XDG_CURRENT_DESKTOP=niri XDG_SESSION_DESKTOP=niri; exec niri --session;;
-    hyprland) export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland; exec Hyprland;;
-    frost) ;;
-    *) echo "Invalid session, starting Frost." >&2;;
-esac
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    exec dbus-run-session -- "$0"
+fi
+export XDG_SESSION_TYPE=wayland FROST_BUS="$DBUS_SESSION_BUS_ADDRESS"
 export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE FROST_DESKTOP=1
 mkdir -p "$dir"
+xdg-user-dirs-update || true
+# Adapt the examples installed with these compositor versions on first use.
+cfg=${XDG_CONFIG_HOME:-$HOME/.config}
+if [[ ! -e "$cfg/niri/config.kdl" && -r /usr/share/doc/niri/default-config.kdl ]]; then
+    mkdir -p "$cfg/niri"
+    sed -e 's/alacritty/foot/g' -e '/^spawn-at-startup "waybar"/d' \
+        -e 's/"Lock the Screen: swaylock" { spawn "swaylock"; }/"Return to Frost" { spawn "frost-env" "setdefault"; }/' \
+        /usr/share/doc/niri/default-config.kdl >"$cfg/niri/config.kdl"
+fi
+if [[ ! -e "$cfg/hypr/hyprland.lua" && ! -e "$cfg/hypr/hyprland.conf" && -r /usr/share/hypr/hyprland.lua ]]; then
+    mkdir -p "$cfg/hypr"
+    sed -e 's/"kitty"/"foot"/' -e 's/"dolphin"/"frost-app files"/' -e 's/"hyprlauncher"/"fuzzel"/' \
+        /usr/share/hypr/hyprland.lua >"$cfg/hypr/hyprland.lua"
+fi
 # Virtio also exposes a render node with virgl disabled.
 if grep -qs '^QEMU' /sys/class/dmi/id/sys_vendor || ! compgen -G '/dev/dri/renderD*' >/dev/null; then
     export QT_QUICK_BACKEND=software LP_NUM_THREADS=1
@@ -36,4 +44,11 @@ if [[ ! -f $dir/theme-v1 ]]; then
     kwriteconfig6 --file plasma-welcomerc --group General --key LastSeenVersion 6.8.4
     touch "$dir/theme-v1"
 fi
-exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland
+kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled true
+export XDG_SESSION_DESKTOP=frost
+# KWin owns the only hardware session. Alternate desktops use nested Wayland.
+frost-statusd >"$dir/desktop.log" 2>&1 &
+broker=$!
+trap 'kill "$broker" 2>/dev/null || true' EXIT
+gdbus wait --session --timeout 8 org.frost.Desktop
+kwin_wayland --xwayland --no-kactivities --exit-with-session /usr/bin/frost-shell
