@@ -1,18 +1,40 @@
 #!/bin/bash
+# Frost Desktop shell — brings up the dock, status pill, notification centre
+# and the top "island" media widget. Runs after the Plasma session is up.
 set -eu
 [[ ${FROST_DESKTOP:-} == 1 ]] || exit 0
 dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
 assets=/usr/share/frost-desktop
+mkdir -p "$dir"
 exec >>"$dir/shell.log" 2>&1
-if [[ ! -e $dir/layout-v1 ]]; then
+
+# One-shot Plasma layout patch: drop the stock panel, point wallpaper at ours.
+if [[ ! -e $dir/layout-v2 ]]; then
     for _ in {1..100}; do
         if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "print(panels().length)" >/dev/null 2>&1; then
             if qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$(cat "$assets/layout.js")"; then
-                touch "$dir/layout-v1"
+                touch "$dir/layout-v2"
+                sleep 3
+                plasmashell --replace &
                 break
             fi
         fi
         sleep 1
     done
 fi
+
+# Background status collector — writes /run/user/$UID/frost/status.json for the pill.
+if ! pgrep -u "$UID" -f 'frost-statusd$' >/dev/null; then
+    /usr/bin/frost-statusd &
+fi
+
+# Layer-shell windows: Dock, Status, NotificationCenter, Island.
+# Each runs as its own qml6 process so a crash in one does not take the shell.
+run_qml() {
+    pgrep -u "$UID" -f "qml6 .*$1" >/dev/null && return
+    qml6 "$assets/$1" >>"$dir/$1.log" 2>&1 &
+}
+run_qml Dock.qml
+run_qml Status.qml
+run_qml NotificationCenter.qml
 exec qml6 "$assets/Island.qml"

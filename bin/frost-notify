@@ -1,0 +1,41 @@
+#!/usr/bin/python
+"""Append a toast record so NotificationCenter.qml picks it up.
+
+Usage: frost-notify <title> [body] [icon-name]
+       cat message | frost-notify "Discord"
+
+A DBus-level org.freedesktop.Notifications bridge can also call this via a
+simple python glue (see frost-notify-daemon in a follow-up).
+"""
+import json, os, pathlib, sys, time
+
+UID = os.getuid()
+RUN = pathlib.Path(f"/run/user/{UID}/frost")
+RUN.mkdir(parents=True, exist_ok=True)
+PATH = RUN / "notifications.ndjson"
+
+
+def main():
+    if len(sys.argv) < 2:
+        print("usage: frost-notify <title> [body] [icon]", file=sys.stderr)
+        sys.exit(2)
+    title = sys.argv[1]
+    body  = sys.argv[2] if len(sys.argv) > 2 else (sys.stdin.read() if not sys.stdin.isatty() else "")
+    icon  = sys.argv[3] if len(sys.argv) > 3 else "dialog-information"
+    record = {
+        "title": title, "body": body.strip(), "icon": icon,
+        "ts": time.strftime("%H:%M"),
+    }
+    with open(PATH, "a") as fh:
+        fh.write(json.dumps(record) + "\n")
+    # Keep the file small; the QML tail only reads the last few lines anyway.
+    try:
+        lines = PATH.read_text().splitlines()
+        if len(lines) > 100:
+            PATH.write_text("\n".join(lines[-50:]) + "\n")
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    main()

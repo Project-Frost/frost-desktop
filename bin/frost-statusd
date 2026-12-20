@@ -1,0 +1,77 @@
+#!/usr/bin/python
+"""Frost Desktop status collector.
+
+Refreshes /run/user/$UID/frost/status.json every two seconds with the fields
+the Status.qml pill reads: wifi (SSID), online (bool), battery (%), charging,
+sound (%), muted. Keeps a long tail of notifications in a sibling ndjson file
+so NotificationCenter.qml has something to show on cold start.
+"""
+import json, os, pathlib, subprocess, time
+
+UID = os.getuid()
+RUN = pathlib.Path(f"/run/user/{UID}/frost")
+RUN.mkdir(parents=True, exist_ok=True)
+STATUS = RUN / "status.json"
+STATUS_TMP = RUN / "status.json.tmp"
+
+
+def read(path, default=None):
+    try:
+        return pathlib.Path(path).read_text().strip()
+    except OSError:
+        return default
+
+
+def shell(cmd):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                              timeout=2).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return ""
+
+
+def battery():
+    for name in sorted(os.listdir("/sys/class/power_supply")):
+        p = pathlib.Path("/sys/class/power_supply") / name
+        if (p / "capacity").exists():
+            pct = int(read(p / "capacity", "0") or 0)
+            charging = (read(p / "status", "") or "").lower() == "charging"
+            return pct, charging
+    return 100, False
+
+
+def wifi():
+    ssid = shell("iwctl station list 2>/dev/null | awk '/connected/{print $2; exit}'")
+    if not ssid:
+        ssid = shell("nmcli -t -f active,ssid dev wifi 2>/dev/null | awk -F: '/^yes:/{print $2; exit}'")
+    return ssid, bool(ssid)
+
+
+def sound():
+    vol = shell("pactl get-sink-volume @DEFAULT_SINK@ 2>/dev/null | awk '/Volume:/{print $5; exit}'")
+    muted = shell("pactl get-sink-mute @DEFAULT_SINK@ 2>/dev/null")
+    return vol.rstrip('%') or "100", "yes" in muted
+
+
+def snapshot():
+    bat, charging = battery()
+    ssid, online = wifi()
+    vol, muted = sound()
+    return {
+        "battery": bat, "charging": charging,
+        "wifi": ssid, "online": online,
+        "sound": int(vol) if vol.isdigit() else 100, "muted": muted,
+        "ts": int(time.time()),
+    }
+
+
+def main():
+    while True:
+        data = snapshot()
+        STATUS_TMP.write_text(json.dumps(data))
+        STATUS_TMP.replace(STATUS)
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

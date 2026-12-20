@@ -1,54 +1,55 @@
 # Frost Desktop
 
-A KDE Plasma 6 Wayland session for Frost Linux with an ocean-blue wallpaper,
-a floating launcher panel and a compact media island. Click the island to see
-the date or control a compatible MPRIS player. The panel is configured once
-per user so later customizations survive login.
+A Plasma 6 Wayland session with a custom LunariaOS-inspired shell:
 
-## Apps
+- **Dock** (bottom centre) — translucent rounded pill with a Frost logo and
+  six app launchers (files, music, calculator, image viewer, settings).
+- **Status pill** (bottom right) — network, sound, battery and date/time
+  rendered from `/run/user/$UID/frost/status.json` (kept fresh by
+  `frost-statusd`).
+- **Notification centre** (above the status pill) — a stack of rounded
+  cards tailing `/run/user/$UID/frost/notifications.ndjson`. Push a toast
+  with `frost-notify "Title" "Body" [icon-name]`.
+- **Island** (top centre) — the existing dynamic media widget, unchanged.
 
-Run `frost-app` with one of these arguments or use the application launcher.
+## Shell wiring
 
-| App | Features |
-| --- | --- |
-| files | Browse folders, filter names, create folders and open files in associated apps |
-| weather | Search for a city and view current conditions from Open-Meteo |
-| notes | One autosaved scratchpad in ~/.local/share/frost/notes.txt |
-| calc | Arithmetic, parentheses and keyboard input |
-| music | Local audio playback, seeking, volume and multi-file playlists |
+`frost-shell` (ran as a KDE `OnlyShowIn=KDE` autostart):
 
-Weather sends the selected city name and resolved coordinates to Open-Meteo
-when you submit a search. It does not request device location.
+1. Patches Plasma once, removing the stock panel and setting the wallpaper
+   to `/usr/share/frost-desktop/Aurora.png` (`share/layout.js`).
+2. Spawns `frost-statusd` to keep the status JSON fresh.
+3. Starts four layer-shell QML windows in separate `qml6` processes:
+   `Dock.qml`, `Status.qml`, `NotificationCenter.qml`, `Island.qml`.
 
-## Session switching
+Each QML window is pinned to the `Shell.Window.LayerTop` layer and owns
+its own screen edge via `Shell.Window.anchors`. A crash in one window
+does not take down the rest.
 
-Select **Frost Desktop** at the login screen. The selector remembers the
-choice in ~/.config/frost/session. The following commands take effect at
-the next sign-in through Frost Desktop. Save your work and log out first
-after changing the preference. Missing desktop packages require an online
-package transaction using sudo and Packager.
+## Installing
 
 ```sh
-frost-env change gnome
-frost-env change niri
-frost-env change hyprland
+./install.sh /target-root
+```
+
+The `install.sh` script lays out `usr/bin/`, `usr/share/frost-desktop/`,
+`usr/share/applications/`, `usr/share/wayland-sessions/00-frost.desktop`
+and the KDE autostart entry.
+
+## Session selection
+
+Inside the installed system:
+
+```sh
+frost-env change gnome      # or niri | hyprland | frost
 frost-env setdefault
 frost-env status
 ```
 
-The packaged Frost session is the default. GNOME, niri and Hyprland
-depend on the compositor, graphics driver and init compatibility available
-in your distribution. The selector does not install a second display manager.
+## Data files
 
-## Development
-
-Frost Linux ships these files in the Desktop image. Stage them with
-`bash install.sh /path/to/empty/staging-root`. The installer copies into
-usr and etc under the supplied directory. The runtime uses Bash, KDE Plasma
-6, LayerShellQt, Qt 6 Declarative and Multimedia, Python 3, PyGObject, GTK 3,
-SDDM and the Frost package frontend. The MPRIS import is a private Plasma API
-tested against the Plasma 6.8 module layout. Run `bash tests/commands.sh`
-to check selection and staging with temporary command stubs.
-
-The original wallpaper is supplied as SVG and PNG. Run render.py inside
-a staging root with librsvg and Cairo to regenerate the PNG.
+```
+/run/user/$UID/frost/status.json           # battery / wifi / sound / clock
+/run/user/$UID/frost/notifications.ndjson  # one JSON record per toast
+~/.config/frost/*.log                      # per-QML stderr
+```
