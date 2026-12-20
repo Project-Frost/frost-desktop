@@ -17,7 +17,7 @@ Window {
     property string clock: Qt.formatTime(new Date(), "hh:mm")
     Media.Mpris2Model { id: sources }
     readonly property var player: sources.currentPlayer
-    width: expanded ? 340 : (player ? 238 : 140)
+    width: expanded ? 340 : (player ? 238 : 174)
     height: expanded ? 119 : 46
     Timer { interval: 1000; repeat: true; running: true; onTriggered: island.clock = Qt.formatTime(new Date(), "hh:mm") }
     Timer { id: closeTimer; interval: 9000; onTriggered: island.expanded = false }

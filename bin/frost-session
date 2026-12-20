@@ -13,13 +13,27 @@ case "$session" in
 esac
 export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE FROST_DESKTOP=1
 mkdir -p "$dir"
+# Non-accelerated QEMU has no render node. Avoid LLVM shader compilation.
+if ! compgen -G '/dev/dri/renderD*' >/dev/null; then
+    export QT_QUICK_BACKEND=software
+fi
+# dinit does not run systemd user socket units.
+if [[ -n ${XDG_RUNTIME_DIR:-} && ! -S $XDG_RUNTIME_DIR/pipewire-0 ]]; then
+    pipewire >"$dir/audio.log" 2>&1 &
+    for _ in {1..50}; do
+        [[ -S $XDG_RUNTIME_DIR/pipewire-0 ]] && break
+        sleep .1
+    done
+    wireplumber >>"$dir/audio.log" 2>&1 &
+    pipewire-pulse >>"$dir/audio.log" 2>&1 &
+fi
 if [[ ! -f $dir/theme-v1 ]]; then
     kwriteconfig6 --file kdeglobals --group General --key ColorScheme BreezeDark
     kwriteconfig6 --file plasmarc --group Theme --key name breeze-dark
     kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft XIA
     kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnRight M
     kwriteconfig6 --file ksplashrc --group KSplash --key Engine none
-    kwriteconfig6 --file plasmarc --group General --key SeenPlasmaVersion 6.8.4
+    kwriteconfig6 --file plasma-welcomerc --group General --key LastSeenVersion 6.8.4
     touch "$dir/theme-v1"
 fi
 exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland
