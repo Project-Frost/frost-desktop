@@ -70,7 +70,39 @@ class Sessions(unittest.TestCase):
             self.host.check()
             self.assertEqual(self.host.active, "frost")
 
-    def test_devkit_uses_its_own_process_group(self):
+            self.assertEqual(self.pref.read_text().strip(), "niri")
+
+    def test_task_click_cannot_select_desktop(self):
+        import json
+        self.host.guests["niri"] = {"id":"nested","proc":Mock()}
+        self.host.windows = [{"id":"nested"},{"id":"terminal"}]
+        self.host.finish("frost")
+        tasks = json.loads((self.mod["RUN"]/"tasks.json").read_text())
+        self.assertEqual(tasks["windows"], [{"id":"terminal"}])
+        params = Mock()
+        params.unpack.return_value = ("nested",)
+        self.host.method(None,None,None,None,"Activate",params,Mock())
+        self.assertEqual(self.pref.read_text().strip(),"frost")
+
+    def test_saved_session_restored_on_login(self):
+        self.pref.write_text("hyprland\n")
+        params = Mock()
+        params.unpack.return_value = ("wayland-test", ":9")
+        with patch.dict(os.environ), patch.object(self.host,"switch") as select, \
+                patch.dict(self.host.method.__globals__, {"catalog": Mock()}), \
+                patch("gi.repository.Gio.AppInfoMonitor.get"):
+            self.host.method(None,None,None,None,"Ready",params,Mock())
+            select.assert_called_once_with("hyprland")
+
+    def test_plasma_exit_keeps_preference(self):
+        self.host.finish("kde")
+        self.host.plasma = Mock()
+        self.host.plasma.poll.return_value = 1
+        self.host.check()
+        self.assertEqual(self.host.active, "frost")
+        self.assertEqual(self.pref.read_text().strip(), "kde")
+
+    def test_child_uses_its_own_process_group(self):
         proc = Mock(pid=974)
         with patch("os.getpgid", side_effect=[1018, 974]), patch.object(
                 Path, "read_text", return_value="1018 (mutter-devkit) S 976 1018"):

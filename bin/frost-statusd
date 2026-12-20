@@ -121,7 +121,9 @@ class Desktop:
         GLib.timeout_add_seconds(1, self.check)
 
     def publish(self):
-        atomic(RUN/"tasks.json", json.dumps({"windows": self.windows, "active": self.active,
+        guest_ids = {guest["id"] for guest in self.guests.values()}
+        apps = [w for w in self.windows if w["id"] not in guest_ids]
+        atomic(RUN/"tasks.json", json.dumps({"windows": apps, "active": self.active,
                                             "guests": list(self.guests)}))
 
     def send(self, **action):
@@ -131,7 +133,7 @@ class Desktop:
         elif action:
             self.queue.append(action)
 
-    def finish(self, name):
+    def finish(self, name, remember=True):
         if name != "kde" and self.plasma is not None:
             if self.plasma.poll() is None:
                 self.plasma.terminate()
@@ -141,7 +143,8 @@ class Desktop:
         self.active = name
         self.send(id=selected, full=True, hide=[g["id"] for n,g in self.guests.items()
                                                if n != name and g["id"]])
-        atomic(SESSION, name+"\n")
+        if remember:
+            atomic(SESSION, name+"\n")
         if self.pending:
             _, inv, _ = self.pending
             self.pending = None
@@ -194,7 +197,7 @@ class Desktop:
             if self.pending and self.pending[0] == "kde":
                 self.fail("Plasma could not start. Frost is still running.")
             if self.active == "kde":
-                self.finish("frost")
+                self.finish("frost", remember=False)
         if self.waiter and time.monotonic() > self.deadline:
             self.send()
         for name, guest in list(self.guests.items()):
@@ -204,7 +207,6 @@ class Desktop:
                     self.fail(name+" could not start. Frost is still running.")
                 if self.active == name:
                     self.active = "frost"
-                    atomic(SESSION, "frost\n")
                 self.publish()
         if self.pending and time.monotonic() > self.pending[2]:
             if self.pending[0] == "kde" and self.plasma is not None:
@@ -251,11 +253,8 @@ class Desktop:
             self.switch(args[0], inv)
             return
         elif method == "Activate":
-            for name, guest in self.guests.items():
-                if guest["id"] == args[0]:
-                    self.switch(name, inv)
-                    return
-            if any(w["id"] == args[0] for w in self.windows):
+            if (not any(g["id"] == args[0] for g in self.guests.values())
+                    and any(w["id"] == args[0] for w in self.windows)):
                 self.send(id=args[0], toggle=True)
         elif method == "Launch" and args[0] in ("launcher","terminal"):
             subprocess.Popen(["krunner" if args[0]=="launcher" else "konsole"])

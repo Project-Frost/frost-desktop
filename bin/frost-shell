@@ -4,6 +4,7 @@ set -eu
 dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
 assets=/usr/share/frost-desktop
 mkdir -p "$dir"
+printf '%s\n' "$FROST_BUS" >"$XDG_RUNTIME_DIR/frost/host-bus"
 exec >>"$dir/shell.log" 2>&1
 dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE FROST_BUS
 /usr/lib/polkit-kde-authentication-agent-1 &
@@ -27,7 +28,6 @@ while IFS= read -r line; do
         "qml: launch:up") wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+ & ;;
         "qml: launch:down") wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- & ;;
         "qml: launch:lock") loginctl lock-session & ;;
-        "qml: launch:kde"|"qml: launch:niri"|"qml: launch:gnome"|"qml: launch:hyprland"|"qml: launch:frost") frost-env change "${line##*:}" </dev/null & ;;
         "qml: task:"*) gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Activate "${line##*:}" & ;;
         *) printf '%s\n' "$line" ;;
     esac

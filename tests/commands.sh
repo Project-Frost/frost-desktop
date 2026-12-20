@@ -31,6 +31,12 @@ printf '#!/bin/sh\nexit 1\n' >"$tmp/sudo"
 printf '#!/bin/sh\ntest "$1" = /usr/bin/frost-gnome-seat\n' >"$tmp/pkexec"
 chmod +x "$tmp/sudo" "$tmp/pkexec"
 bash bin/frost-env change gnome
+test "$(bash bin/frost-env status)" = gnome
+printf '#!/bin/sh\nexit 1\n' >"$tmp/pkexec"
+! bash bin/frost-env change gnome
+test "$(bash bin/frost-env status)" = gnome
+unset FROST_BUS
+bash bin/frost-env setdefault
 test "$(bash bin/frost-env status)" = frost
 bash install.sh "$tmp/root"
 test -x "$tmp/root/usr/bin/frost-app"

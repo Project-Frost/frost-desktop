@@ -10,7 +10,7 @@ Window {
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
     color:"transparent"
     width: Math.min(388, Math.max(320, Screen.width-24))
-    height: Math.min(364,Math.max(300, Screen.height-80))
+    height: Math.min(282,Screen.height-80)
     Shell.Window.anchors: Shell.Window.AnchorBottom | Shell.Window.AnchorRight
     Shell.Window.layer: Shell.Window.LayerTop
     Shell.Window.scope: "frost-hub"
@@ -63,29 +63,6 @@ Window {
                 Tile {width:(hub.width-50)/2; height:54; label:"Lock screen"; action:"lock"}
                 Tile {width:(hub.width-50)/2; height:54; label:"Terminal"; action:"terminal"}
             }
-        }
-        Column {
-            x:20; width:parent.width-40; anchors.bottom:parent.bottom; anchors.bottomMargin:17; spacing:9
-            Row {
-                spacing:8
-                Repeater {
-                    model: ["KDE","Niri","GNOME","Hyprland"]
-                    delegate: Rectangle {
-                        required property string modelData
-                        required property int index
-                        width: (hub.width-64)/4; height:41; radius:13
-                        border.color:choose.containsMouse?"#a8cdff":"#446797"
-                        color:choose.containsMouse?"#2359aa":"#173758"
-                        Row {
-                            anchors.centerIn:parent; spacing:7
-                            Rectangle {width:6; height:6; radius:3; anchors.verticalCenter:parent.verticalCenter; color:["#74abff","#53edcf","#b29aff","#4fcbff"][index]}
-                            Text {text:modelData; color:"white"; font.pixelSize:12; font.weight:Font.DemiBold}
-                        }
-                        MouseArea {id:choose; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; onClicked:hub.bar.launch(parent.modelData.toLowerCase())}
-                    }
-                }
-            }
-            Text {text:"GNOME uses a separate console"; font.pixelSize:12; color:"#9cc0e7"; anchors.horizontalCenter:parent.horizontalCenter}
         }
     }
 }

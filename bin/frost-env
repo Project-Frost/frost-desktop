@@ -19,28 +19,41 @@ if ! command -v "$binary" >/dev/null; then
     sudo packager -Syu --needed "${packages[@]}"
 fi
 command -v "$binary" >/dev/null || { echo "Missing $binary" >&2; exit 1; }
-if [[ $target == gnome && -n ${FROST_BUS:-} ]]; then
-    echo "Starting GNOME on tty8. Return with Ctrl+Alt+F${XDG_VTNR:-1}."
-    if sudo -n -l /usr/bin/frost-gnome-seat >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-        exec sudo -n /usr/bin/frost-gnome-seat
-    fi
-    exec pkexec /usr/bin/frost-gnome-seat
-elif [[ $target == frost && ${XDG_CURRENT_DESKTOP:-} == GNOME && -r /run/frost-gnome-$UID ]]; then
-    vt=$(cat "/run/frost-gnome-$UID")
-    for sid in $(loginctl list-sessions --no-legend | awk -v u="$UID" '$2==u {print $1}'); do
-        if [[ $(loginctl show-session "$sid" -p VTNr --value) == "$vt" ]]; then
-            exec loginctl activate "$sid"
-        fi
-    done
-    exit 1
-elif [[ -n ${FROST_BUS:-} ]]; then
-    DBUS_SESSION_BUS_ADDRESS=$FROST_BUS gdbus call --session --timeout 40 --dest org.frost.Desktop \
-        --object-path /Desktop --method org.frost.Desktop.Switch "$target" >/dev/null
-    echo "Switched to $target. Meta+Shift+F returns to Frost."
-else
+save_choice() {
     mkdir -p "$dir"
+    local file
     file=$(mktemp "$dir/.session.XXXXXX")
     printf '%s\n' "$target" >"$file"
     mv -f "$file" "$dir/session"
-    echo "No running Frost host. Selected $target for the next Frost session."
+}
+
+switch_host() {
+    DBUS_SESSION_BUS_ADDRESS=$1 gdbus call --session --timeout 40 --dest org.frost.Desktop \
+        --object-path /Desktop --method org.frost.Desktop.Switch "$target" >/dev/null
+}
+
+if [[ $target == gnome && -n ${FROST_BUS:-} ]]; then
+    if sudo -n true 2>/dev/null; then
+        sudo -n /usr/bin/frost-gnome-seat
+    else
+        pkexec /usr/bin/frost-gnome-seat
+    fi
+    save_choice
+elif [[ -n ${FROST_BUS:-} ]]; then
+    switch_host "$FROST_BUS"
+elif [[ $target != gnome && ${XDG_CURRENT_DESKTOP:-} == GNOME && -r /run/frost-gnome-$UID ]]; then
+    vt=$(cat "/run/frost-gnome-$UID")
+    save_choice
+    for sid in $(loginctl list-sessions --no-legend | awk -v u="$UID" '$2==u {print $1}'); do
+        if [[ $(loginctl show-session "$sid" -p VTNr --value) == "$vt" ]]; then
+            loginctl activate "$sid"
+            switch_host "$(cat "$XDG_RUNTIME_DIR/frost/host-bus")"
+            break
+        fi
+    done
+else
+    save_choice
+    echo "Selected $target for the next Frost login."
+    exit 0
 fi
+echo "Default desktop: $target"

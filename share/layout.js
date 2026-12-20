@@ -35,7 +35,6 @@ workspace.windowAdded.connect(watch);
 workspace.windowRemoved.connect(publish);
 workspace.windowActivated.connect(publish);
 clients().forEach(watch);
-registerShortcut("FrostReturn", "Return to Frost", "Meta+Shift+F", () => call("Switch", "frost"));
 registerShortcut("FrostTerminal", "Open Frost terminal", "Ctrl+Alt+T", () => call("Launch", "terminal"));
 registerShortcut("FrostSearch", "Find applications", "Meta+Space", () => call("Launch", "launcher"));
 publish();

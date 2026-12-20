@@ -10,13 +10,13 @@ focus and minimisation. The standard Plasma session remains a separate SDDM choi
 - Click the snowflake for applications. **Meta + Space** opens KRunner.
 - Click a running application to minimise or restore it. Middle-click a pin
   to open another window. **Ctrl + Alt + T** opens Konsole.
-- Click the clock for network settings, volume and desktop selection. Scroll
+- Click the clock for network settings and volume. Scroll
   over the clock to change volume. Click the island for MPRIS playback controls.
 - Use `frost-notify "Title" "Message"` to show a Frost notification.
 
 ## Switching desktops
 
-Choose **Frost Desktop** at sign-in. Use the menu or these commands.
+Choose **Frost Desktop** at sign-in. Use these terminal commands to select your default desktop.
 
 ```sh
 frost-env change kde       # aliases: plasma, kde-plasma
@@ -27,19 +27,19 @@ frost-env setdefault
 frost-env status
 ```
 
-**Meta + Shift + F** returns to Frost. KDE Plasma replaces the Frost shell
+`frost-env setdefault` restores Frost. KDE Plasma replaces the Frost shell
 on the same KWin display. Open applications stay visible across that switch.
 Niri and Hyprland have separate D-Bus sessions in fullscreen Wayland windows.
 GNOME Shell runs as a native display server on tty8 via PAM and elogind.
-The installed system may ask for administrator authentication. Switch back
-to the original console with Ctrl+Alt+F1 on live media, or use the VT number
-printed by frost-env. Ctrl+Alt+F8 returns to GNOME. GNOME Shell runs without
+The installed system may ask for administrator authentication. Console switching does not change the saved desktop. GNOME Shell runs without
 GDM, so GNOME screen locking is unavailable. Switching consoles leaves both
 sessions accessible. Applications stay in the desktop where
 they started. Returning to Frost hides the other desktop and keeps its
 applications in memory. Exit that desktop to release its resources.
 
-The selection is saved when a window appears. Outside a Frost session the
+The selected default persists across restarts for this user until another
+`change` or `setdefault`. An unexpected exit leaves the preference intact.
+A non-persistent live image loses user settings at reboot. Outside a Frost session the
 command saves a preference for the next Frost sign-in. Switching does not
 replace the compositor in an unrelated SDDM session.
 
