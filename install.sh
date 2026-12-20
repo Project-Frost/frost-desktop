@@ -2,10 +2,22 @@
 set -euo pipefail
 root=${1:-/}
 cd "$(dirname "$0")"
-install -d "$root"/{usr/bin,usr/share/{applications,wayland-sessions,frost-desktop},etc/xdg/autostart}
+install -d "$root"/{usr/bin,usr/share/{applications,wayland-sessions,frost-desktop,sddm/themes/frost},etc/{xdg/autostart,sddm.conf.d}}
 install -m755 bin/* "$root/usr/bin/"
 install -m644 share/*.qml share/*.css share/*.js share/*.png share/*.svg \
     "$root/usr/share/frost-desktop/" 2>/dev/null || install -m644 share/* "$root/usr/share/frost-desktop/"
+
+# SDDM greeter: ship the QML theme plus a tiny sddm.conf.d drop-in that
+# makes it the default. Aurora.png and logo.png are copied into the theme
+# directory so SDDM, which cannot escape its theme root, can find them.
+install -m644 share/sddm-theme/* "$root/usr/share/sddm/themes/frost/"
+install -m644 share/Aurora.png share/logo.png "$root/usr/share/sddm/themes/frost/"
+cat >"$root/etc/sddm.conf.d/10-frost.conf" <<'END'
+[Theme]
+Current=frost
+[General]
+Numlock=on
+END
 cat >"$root/usr/share/wayland-sessions/00-frost.desktop" <<'END'
 [Desktop Entry]
 Name=Frost Desktop

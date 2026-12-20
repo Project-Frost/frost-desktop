@@ -11,6 +11,11 @@ A Plasma 6 Wayland session with a custom LunariaOS-inspired shell:
   cards tailing `/run/user/$UID/frost/notifications.ndjson`. Push a toast
   with `frost-notify "Title" "Body" [icon-name]`.
 - **Island** (top centre) — the existing dynamic media widget, unchanged.
+- **Greeter** (SDDM theme) — translucent centred card over the Aurora
+  wallpaper with avatar, user cycler, password field, session picker and
+  power / restart / suspend row. Installed to
+  `/usr/share/sddm/themes/frost/` with a drop-in `sddm.conf.d/10-frost.conf`
+  that makes it the default.
 
 ## Shell wiring
 
