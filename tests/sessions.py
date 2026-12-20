@@ -70,6 +70,12 @@ class Sessions(unittest.TestCase):
             self.host.check()
             self.assertEqual(self.host.active, "frost")
 
+    def test_devkit_uses_its_own_process_group(self):
+        proc = Mock(pid=974)
+        with patch("os.getpgid", side_effect=[1018, 974]), patch.object(
+                Path, "read_text", return_value="1018 (mutter-devkit) S 976 1018"):
+            self.assertTrue(self.mod["child_window"]({"pid":1018}, proc))
+
 
 if __name__ == "__main__":
     unittest.main()

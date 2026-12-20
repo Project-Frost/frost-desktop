@@ -73,10 +73,20 @@ def monitor():
 
 
 def child_window(window, proc):
+    # Mutter Devkit starts a separate process group under gnome-shell.
+    # Follow the parent chain back to our own dbus-run-session.
+    pid = window["pid"]
     try:
-        return window["pid"] > 0 and os.getpgid(window["pid"]) == proc.pid
-    except (ProcessLookupError, PermissionError):
+        for _ in range(16):
+            if pid <= 1:
+                return False
+            if pid == proc.pid or os.getpgid(pid) == proc.pid:
+                return True
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            pid = int(stat.rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
         return False
+    return False
 
 
 class Desktop:
