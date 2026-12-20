@@ -33,7 +33,9 @@ Niri and Hyprland have separate D-Bus sessions in fullscreen Wayland windows.
 GNOME Shell runs as a native display server on tty8 via PAM and elogind.
 The installed system may ask for administrator authentication. Switch back
 to the original console with Ctrl+Alt+F1 on live media, or use the VT number
-printed by frost-env. Ctrl+Alt+F8 returns to GNOME. Applications stay in the desktop where
+printed by frost-env. Ctrl+Alt+F8 returns to GNOME. GNOME Shell runs without
+GDM, so GNOME screen locking is unavailable. Switching consoles leaves both
+sessions accessible. Applications stay in the desktop where
 they started. Returning to Frost hides the other desktop and keeps its
 applications in memory. Exit that desktop to release its resources.
 
