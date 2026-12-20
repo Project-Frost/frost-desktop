@@ -63,16 +63,15 @@ Window {
         Component {id:controlPane; Hub {transientParent:null; bar:dock}}
     }
     Rectangle {
-        anchors.fill: parent; anchors.bottomMargin: 10; radius: 19
-        border.color: "#40bde1ff"
-        gradient: Gradient { GradientStop { position:0; color:"#ed17263c" } GradientStop { position:1; color:"#f5091121" } }
+        anchors.fill: parent; anchors.bottomMargin: 10; radius: 30
+        color: "#f5211e2c"
         Row {
             id: pins
             x: 9; anchors.verticalCenter: parent.verticalCenter; spacing: 3
             Rectangle {
-                width:44; height:44; radius:14
-                color: home.containsMouse || dock.menu==="apps" ? "#304c9eff" : "transparent"
-                Image { anchors.centerIn: parent; width:32; height:32; source:"logo.png"; sourceSize.width:72; fillMode:Image.PreserveAspectFit }
+                width:44; height:44; radius:22
+                color: home.containsMouse || dock.menu==="apps" ? "#c8aeff" : "#ebe2ff"
+                Image { anchors.centerIn: parent; width:28; height:28; source:"logo.png"; sourceSize.width:72; fillMode:Image.PreserveAspectFit }
                 MouseArea { id:home; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor
                     onClicked: dock.menu=dock.menu==="apps"?"":"apps" }
             }
@@ -84,14 +83,14 @@ Window {
                     readonly property string key: dock.apps[index]
                     readonly property var matches: dock.tasks.windows.filter(w=>dock.keyFor(w)===key)
                     readonly property bool focused: matches.some(w=>w.active)
-                    width:44; height:44; radius:12
-                    color: pointer.containsMouse ? "#32c0deff" : focused ? "#204998fa" : "transparent"
+                    width:44; height:44; radius:22
+                    color: pointer.containsMouse ? "#faf3ff" : focused ? "#d4bbff" : ["#d0e5ff","#ffdbeb","#ffe6b7","#cfefdb","#f0ddff","#e2ddff","#c1eae8"][index]
                     Image {
                         anchors.centerIn: parent; source:"icons/"+parent.key+".svg"
-                        width:36; height:36; sourceSize.width:72; scale:pointer.containsMouse?1.13:1
+                        width:30; height:30; sourceSize.width:72; scale:pointer.containsMouse?1.13:1
                         Behavior on scale { NumberAnimation { duration:130; easing.type:Easing.OutCubic } }
                     }
-                    Rectangle { anchors.horizontalCenter:parent.horizontalCenter; y:43; width:parent.focused?15:5; height:3; radius:2; color:"#80e5ff"; visible:parent.matches.length>0 }
+                    Rectangle { anchors.horizontalCenter:parent.horizontalCenter; y:43; width:parent.focused?15:5; height:3; radius:2; color:"#e5ccff"; visible:parent.matches.length>0 }
                     MouseArea {
                         id:pointer; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
@@ -106,7 +105,7 @@ Window {
         }
         Rectangle {
             id: controls; anchors.right:parent.right; anchors.rightMargin:8; anchors.verticalCenter:parent.verticalCenter
-            width: status.implicitWidth+26; height:40; radius:13; color: controlMouse.containsMouse || dock.menu==="controls" ? "#24c9e6ff" : "#0affffff"
+            width: status.implicitWidth+26; height:42; radius:21; color: controlMouse.containsMouse || dock.menu==="controls" ? "#574873" : "#393548"
             Status { id:status; stats: dock.info; compact: dock.compact; anchors.centerIn:parent }
             MouseArea { id:controlMouse; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor
                 onClicked: dock.menu=dock.menu==="controls"?"":"controls"
@@ -119,7 +118,7 @@ Window {
             delegate: Rectangle {
                 required property var modelData
                 height:38; width:Math.max(72, Math.min(175,(ListView.view.width+6)/Math.max(1,ListView.view.count)-6))
-                radius:12; color:modelData.active?"#30547d":taskMouse.containsMouse?"#293f59":"#16273d"
+                radius:19; color:modelData.active?"#65518d":taskMouse.containsMouse?"#544666":"#373146"
                 Image {x:9; y:9; width:20; height:20; source:"icons/"+dock.keyFor(parent.modelData)+".svg"}
                 Text {x:36; width:parent.width-44; height:38; verticalAlignment:Text.AlignVCenter; text:parent.modelData.title; textFormat:Text.PlainText; elide:Text.ElideRight; color:parent.modelData.minimized?"#8ca5c3":"white"; font.pixelSize:12}
                 MouseArea { id:taskMouse; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; onClicked:dock.activate(parent.modelData.id) }

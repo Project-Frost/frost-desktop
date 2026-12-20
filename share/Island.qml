@@ -24,7 +24,7 @@ Window {
     Rectangle {
         anchors.fill: parent
         anchors.margins: 8
-        color: "#f30a1325"; radius: 19; border.color: "#557399"
+        color: "#302652"; radius: 22
         Row {
             x: 13; y: 7; spacing: 9
             Image { source: island.player && island.player.artUrl ? island.player.artUrl : "logo.png"; sourceSize.width: 64; width: 22; height: 22; fillMode: Image.PreserveAspectFit }
@@ -40,7 +40,7 @@ Window {
         Column {
             visible: island.expanded; y: 40; anchors.horizontalCenter: parent.horizontalCenter; spacing: 8
             Text { text: island.player ? island.player.artist : Qt.formatDate(new Date(), "dddd, d MMMM")
-                width: 295; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; color: "#b1cff9" }
+                width: 295; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight; color: "#e1d4ff" }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter; spacing: 18; visible: !!island.player
                 Repeater {
