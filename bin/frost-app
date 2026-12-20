@@ -1,0 +1,265 @@
+#!/usr/bin/python
+import ast
+import json
+import operator
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+from urllib.parse import urlencode
+from urllib.request import urlopen
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+
+ASSETS = Path("/usr/share/frost-desktop")
+HOME = Path.home()
+V = Gtk.Orientation.VERTICAL
+
+
+def style(widget, name):
+    widget.get_style_context().add_class(name)
+    return widget
+
+
+def btn(text, action, css="plain"):
+    item = style(Gtk.Button(label=text), css)
+    item.connect("clicked", lambda _: action())
+    return item
+
+
+def scroll(widget):
+    pane = Gtk.ScrolledWindow()
+    pane.add(widget)
+    return pane
+
+
+def fetch(url, **params):
+    with urlopen(url + "?" + urlencode(params), timeout=10) as data:
+        return json.load(data)
+
+
+def calculate(expression):
+    ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+           ast.Div: operator.truediv, ast.Mod: operator.mod}
+
+    def value(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (float, int):
+            return node.value
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            return (-1 if isinstance(node.op, ast.USub) else 1) * value(node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            return ops[type(node.op)](value(node.left), value(node.right))
+        raise ValueError("Numbers only")
+
+    if len(expression) > 160:
+        raise ValueError("Expression too long")
+    return value(ast.parse(expression, mode="eval").body)
+
+
+class Window(Gtk.Window):
+    def __init__(self, app):
+        super().__init__(title="Frost " + app.title())
+        self.set_default_size(870, 545)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.connect("destroy", lambda *_: Gtk.main_quit())
+        title = Gtk.HeaderBar(title=self.get_title(), show_close_button=True)
+        title.set_decoration_layout("close,minimize,maximize:")
+        self.set_titlebar(title)
+        self.header = title
+        getattr(self, app)()
+        self.show_all()
+
+    def files(self):
+        row = Gtk.Box()
+        self.add(row)
+        side = style(Gtk.Box(orientation=V, spacing=8), "pane")
+        row.add(side)
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                           max_children_per_line=6, min_children_per_line=2, margin=15, valign=Gtk.Align.START)
+        row.pack_start(scroll(grid), True, True, 0)
+        search = Gtk.SearchEntry(placeholder_text="Filter files", width_chars=14)
+        self.header.pack_end(search)
+        history = []
+        current = HOME
+
+        def open_path(path):
+            nonlocal current
+            if not path.is_dir():
+                try:
+                    Gio.AppInfo.launch_default_for_uri(path.as_uri(), None)
+                except GLib.Error as exc:
+                    self.header.set_subtitle(exc.message)
+                return
+            if current != path:
+                history.append(current)
+            current = path
+            search.set_text("")
+            refresh()
+
+        def refresh(*_):
+            for item in grid.get_children():
+                grid.remove(item)
+            self.header.set_subtitle(str(current))
+            try:
+                items = sorted(current.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold()))
+            except OSError as exc:
+                self.header.set_subtitle(str(exc))
+                return
+            for path in items:
+                if path.name.startswith(".") or search.get_text().casefold() not in path.name.casefold():
+                    continue
+                tile = style(Gtk.Button(), "tile")
+                box = Gtk.Box(orientation=V, spacing=7)
+                pic = Gtk.Image.new_from_icon_name("folder" if path.is_dir() else "text-x-generic", Gtk.IconSize.DIALOG)
+                pic.set_pixel_size(66)
+                box.add(pic)
+                box.add(Gtk.Label(label=path.name, max_width_chars=14, ellipsize=Pango.EllipsizeMode.MIDDLE))
+                tile.add(box)
+                tile.set_tooltip_text(path.name)
+                tile.connect("clicked", lambda _, p=path: open_path(p))
+                grid.add(tile)
+            grid.show_all()
+
+        def back():
+            nonlocal current
+            if history:
+                current = history.pop()
+                search.set_text("")
+                refresh()
+
+        def folder():
+            dialog = Gtk.Dialog(title="New folder", transient_for=self, modal=True)
+            dialog.add_buttons("Cancel", 0, "Create", 1)
+            name = Gtk.Entry(placeholder_text="Folder name", margin=16)
+            dialog.get_content_area().add(name)
+            dialog.show_all()
+            if dialog.run() == 1 and name.get_text() not in ("", ".", "..") and "/" not in name.get_text():
+                try:
+                    (current/name.get_text()).mkdir()
+                    refresh()
+                except OSError as exc:
+                    self.header.set_subtitle(str(exc))
+            dialog.destroy()
+
+        self.header.pack_start(btn("‹", back))
+        self.header.pack_start(btn("↑", lambda: open_path(current.parent)))
+        self.header.pack_end(btn("+ Folder", folder))
+        for name in ("Home", "Desktop", "Documents", "Downloads", "Pictures", "Music", "Videos"):
+            directory = HOME if name == "Home" else HOME/name
+            if directory.is_dir():
+                side.add(btn(name, lambda d=directory: open_path(d), "tile"))
+        search.connect("search-changed", refresh)
+        refresh()
+
+    def notes(self):
+        path = HOME/".local/share/frost/notes.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        view = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=32, right_margin=32,
+                            top_margin=24, bottom_margin=24)
+        buf = view.get_buffer()
+        if path.exists():
+            buf.set_text(path.read_text())
+        self.add(scroll(view))
+
+        def save(*_):
+            try:
+                temp = path.with_suffix(".tmp")
+                temp.write_text(buf.get_text(*buf.get_bounds(), True))
+                temp.replace(path)
+                self.header.set_subtitle("Saved locally")
+            except OSError as exc:
+                self.header.set_subtitle(str(exc))
+        buf.connect("changed", save)
+        self.header.pack_end(btn("Save", save, "blue"))
+
+    def calc(self):
+        self.set_default_size(350, 450)
+        column = Gtk.Box(orientation=V, spacing=14, margin=18)
+        self.add(column)
+        display = style(Gtk.Entry(xalign=1, max_length=160, width_chars=10), "display")
+        column.add(display)
+        grid = Gtk.Grid(row_spacing=8, column_spacing=8, column_homogeneous=True, row_homogeneous=True)
+        column.pack_start(grid, True, True, 0)
+
+        def press(k):
+            text = display.get_text()
+            if k == "=":
+                try:
+                    text = str(calculate(text))
+                except (ValueError, ArithmeticError, SyntaxError):
+                    text = "Error"
+            elif k == "C":
+                text = ""
+            elif k == "⌫":
+                text = text[:-1]
+            else:
+                text = ("" if text == "Error" else text) + k
+            display.set_text(text)
+            display.set_position(-1)
+        display.connect("activate", lambda _: press("="))
+        for i, key in enumerate("C()⌫789/456*123-0.=+"):
+            grid.attach(btn(key, lambda k=key: press(k), "blue" if key == "=" else "key"), i%4, i//4, 1, 1)
+
+    def weather(self):
+        column = style(Gtk.Box(orientation=V, spacing=20), "sky")
+        self.add(column)
+        city = Gtk.Entry(text="Warsaw", placeholder_text="City")
+        self.header.pack_end(city)
+        place = Gtk.Label(label="Enter a city and press Return", margin_top=40)
+        column.add(place)
+        temp = style(Gtk.Label(label="—"), "display")
+        column.add(temp)
+        cards = Gtk.Box(spacing=14, homogeneous=True, margin=22)
+        column.add(cards)
+        readings = []
+        for label in ("Feels like", "Humidity", "Wind", "Rain"):
+            card = style(Gtk.Box(orientation=V, spacing=10), "tileinfo")
+            card.add(Gtk.Label(label=label))
+            reading = Gtk.Label(label="—")
+            readings.append(reading)
+            card.add(reading)
+            cards.add(card)
+        column.add(Gtk.Label(label="Weather data by Open-Meteo"))
+
+        def update(name, degrees, details):
+            place.set_text(name)
+            temp.set_text(degrees)
+            for widget, value in zip(readings, details):
+                widget.set_text(value)
+            city.set_sensitive(True)
+
+        def load(name):
+            try:
+                found = fetch("https://geocoding-api.open-meteo.com/v1/search", name=name, count=1)["results"][0]
+                data = fetch("https://api.open-meteo.com/v1/forecast", latitude=found["latitude"],
+                             longitude=found["longitude"], current="temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,rain")["current"]
+                GLib.idle_add(update, found["name"] + ", " + found.get("country", ""),
+                              str(data["temperature_2m"])+"°C",
+                              [str(data[k])+u for k,u in [("apparent_temperature","°C"),("relative_humidity_2m","%"),
+                                                          ("wind_speed_10m"," km/h"),("rain"," mm")]])
+            except (OSError, KeyError, ValueError, IndexError):
+                GLib.idle_add(update, "Check the city and network connection, then press Return.", "—", ["—"]*4)
+
+        def query(*_):
+            city.set_sensitive(False)
+            place.set_text("Checking the forecast…")
+            threading.Thread(target=load, args=(city.get_text(),), daemon=True).start()
+        city.connect("activate", query)
+        self.header.pack_end(btn("Search", query, "blue"))
+
+
+if __name__ == "__main__":
+    app = sys.argv[1] if len(sys.argv)>1 else "files"
+    if app == "music":
+        os.execlp("qml6", "qml6", str(ASSETS/"Music.qml"))
+    if app not in ("weather", "files", "notes", "calc"):
+        sys.exit("Choose files, music, weather, notes or calc.")
+    GLib.set_prgname("frost-"+app)
+    sheet = Gtk.CssProvider()
+    sheet.load_from_path(str(ASSETS/"apps.css"))
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), sheet, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    win = Window(app)
+    Gtk.main()

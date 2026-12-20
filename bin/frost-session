@@ -1,0 +1,25 @@
+#!/bin/bash
+set -eu
+dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
+session=frost
+if [[ -f $dir/session ]]; then read -r session <"$dir/session" || session=frost; fi
+export XDG_SESSION_TYPE=wayland
+case "$session" in
+    gnome) export XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome; exec gnome-session --session=gnome;;
+    niri) export XDG_CURRENT_DESKTOP=niri XDG_SESSION_DESKTOP=niri; exec niri --session;;
+    hyprland) export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=Hyprland; exec Hyprland;;
+    frost) ;;
+    *) echo "Invalid session, starting Frost." >&2;;
+esac
+export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE FROST_DESKTOP=1
+mkdir -p "$dir"
+if [[ ! -f $dir/theme-v1 ]]; then
+    kwriteconfig6 --file kdeglobals --group General --key ColorScheme BreezeDark
+    kwriteconfig6 --file plasmarc --group Theme --key name breeze-dark
+    kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft XIA
+    kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnRight M
+    kwriteconfig6 --file ksplashrc --group KSplash --key Engine none
+    kwriteconfig6 --file plasmarc --group General --key SeenPlasmaVersion 6.8.4
+    touch "$dir/theme-v1"
+fi
+exec /usr/lib/plasma-dbus-run-session-if-needed /usr/bin/startplasma-wayland

@@ -1,0 +1,18 @@
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg" width="2560" height="1600" viewBox="0 0 1600 1000">
+<defs>
+<linearGradient id="sky" x2="0.28" y2="1"><stop stop-color="#020718"/><stop offset=".45" stop-color="#072245"/><stop offset="1" stop-color="#031721"/></linearGradient>
+<radialGradient id="haze"><stop stop-color="#097fe0" stop-opacity=".85"/><stop offset="1" stop-color="#007dea" stop-opacity="0"/></radialGradient>
+<radialGradient id="orb" cx=".46" cy=".58" r=".6"><stop stop-color="#051831"/><stop offset=".48" stop-color="#073063"/><stop offset=".78" stop-color="#127ae7"/><stop offset=".91" stop-color="#72d8ff"/><stop offset=".98" stop-color="#d8fbff"/><stop offset="1" stop-color="#5abaff"/></radialGradient>
+<linearGradient id="wave" x1=".2" y1=".9" x2=".8" y2=".1"><stop stop-color="#abffff"/><stop offset=".1" stop-color="#00b6ea"/><stop offset=".24" stop-color="#03619f"/><stop offset=".5" stop-color="#052749"/><stop offset=".75" stop-color="#07386c"/><stop offset=".93" stop-color="#006dff"/><stop offset="1" stop-color="#97d6ff"/></linearGradient>
+<linearGradient id="edge"><stop stop-color="#50efff" stop-opacity="0"/><stop offset=".3" stop-color="#90caff"/><stop offset=".65" stop-color="#caefff"/><stop offset="1" stop-color="#2abfff" stop-opacity="0"/></linearGradient>
+<filter id="blur" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="30"/></filter>
+<path id="fold" d="M-50 120 Q260 450 370 267 C540 -35 750 -68 910 50 L1660 850 Q1370 555 1250 711 C1060 995 900 1068 664 890Z"/>
+</defs>
+<path fill="url(#sky)" d="M0 0H1600V1000H0Z"/>
+<ellipse cx="760" cy="500" rx="820" ry="820" fill="url(#haze)"/>
+<circle cx="800" cy="481" r="486" fill="url(#orb)"/>
+<use xlink:href="#fold" fill="#001833" filter="url(#blur)" transform="translate(0 26)"/>
+<use xlink:href="#fold" fill="url(#wave)" stroke="url(#edge)" stroke-width="2"/>
+<path d="M-5 181Q258 438 370 267C528 4 706 -72 860 21" fill="none" stroke="#77beff" stroke-width="38" filter="url(#blur)"/>
+<path d="M1550 745Q1349 555 1236 727C1061 955 908 1055 722 931" fill="none" stroke="#60fbff" stroke-width="39" filter="url(#blur)"/>
+</svg>

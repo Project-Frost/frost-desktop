@@ -1,0 +1,23 @@
+window, headerbar, entry, textview, text, button, label { font-family: "Noto Sans", sans-serif; font-size: 15px; color: #162d4d; }
+window, headerbar { background: #f3f7fd; }
+headerbar { padding: 8px; border-bottom: 1px solid #dfe6f2; box-shadow: none; }
+headerbar .title { font-weight: 800; }
+entry, button { background: white; border: 1px solid #dbe5f1; border-radius: 12px; box-shadow: none; text-shadow: none; padding: 9px 14px; }
+button:hover { background: #d7ecff; }
+button:active { background: #afd8ff; }
+entry:focus { border-color: #087afd; }
+textview, text { background: #fff; font-size: 17px; }
+.tile { background: transparent; border: none; padding: 15px 8px; }
+.tile:hover { background: #ddeaff; }
+.tile label { font-size: 13px; }
+.pane { background: #e6eefb; padding: 12px; }
+.display { font-size: 34px; font-weight: 700; }
+.key label { font-size: 23px; }
+.blue { background: #1268ee; }
+.blue:hover { background: #0054db; }
+.blue label { color: white; }
+.sky { background: linear-gradient(150deg,#14325d,#3665a5 50%,#6daedb); }
+.sky label { color: white; }
+.sky .display { font-size: 72px; }
+.tileinfo { border-radius: 20px; background: rgba(15,35,67,.37); padding: 22px; }
+.tileinfo label { font-weight: 600; }

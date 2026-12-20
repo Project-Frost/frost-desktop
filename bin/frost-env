@@ -1,0 +1,26 @@
+#!/bin/bash
+set -euo pipefail
+dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
+case "${1:-}" in
+    change) target=${2:-};;
+    setdefault) target=frost;;
+    status) if [[ -f $dir/session ]]; then cat "$dir/session"; else echo frost; fi; exit;;
+    *) echo "Usage: frost-env change {frost|gnome|niri|hyprland} | setdefault | status"; exit 2;;
+esac
+case "$target" in
+    frost) binary=startplasma-wayland; packages=(plasma-meta);;
+    gnome) binary=gnome-session; packages=(gnome-session gnome-shell gnome-control-center nautilus gnome-terminal);;
+    niri) binary=niri; packages=(niri foot fuzzel xdg-desktop-portal-gnome);;
+    hyprland) binary=Hyprland; packages=(hyprland kitty wofi xdg-desktop-portal-hyprland);;
+    *) echo 'Unknown session. Choose frost, gnome, niri or hyprland.' >&2; exit 2;;
+esac
+if ! command -v "$binary" >/dev/null; then
+    echo "Installing $target requires a network connection. Review the package transaction."
+    sudo packager -Syu --needed "${packages[@]}"
+fi
+command -v "$binary" >/dev/null || { echo "Missing $binary" >&2; exit 1; }
+mkdir -p "$dir"
+file=$(mktemp "$dir/.session.XXXXXX")
+printf '%s\n' "$target" >"$file"
+mv -f "$file" "$dir/session"
+echo "Selected $target. Save your work, log out, and sign in with Frost Desktop."
