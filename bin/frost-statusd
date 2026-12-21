@@ -1,5 +1,5 @@
 #!/usr/bin/python
-"""Session-local KWin bridge and status provider for Frost Desktop."""
+"""Window, workspace and status provider for Frost Desktop."""
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import signal
 import subprocess
 import threading
 import time
+import sys
 from gi.repository import Gio, GLib
 
 RUN = Path(os.environ["XDG_RUNTIME_DIR"]) / "frost"
@@ -15,6 +16,11 @@ RUN.mkdir(exist_ok=True, mode=0o700)
 CONFIG = Path(os.getenv("XDG_CONFIG_HOME", Path.home()/".config")) / "frost"
 CONFIG.mkdir(parents=True, exist_ok=True)
 SESSION = CONFIG / "session"
+HYPR = os.environ.get("FROST_COMPOSITOR") == "hyprland"
+if HYPR:
+    sys.path.insert(0,"/usr/share/frost-desktop")
+    from frost_hypr import Hyprland
+
 COMMANDS = {"kde": ["plasmashell"], "niri": ["niri"], "hyprland": ["Hyprland"]}
 XML = """<node><interface name="org.frost.Desktop">
 <method name="Ready"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
@@ -22,8 +28,27 @@ XML = """<node><interface name="org.frost.Desktop">
 <method name="Next"><arg type="s" direction="out"/></method>
 <method name="Switch"><arg type="s" direction="in"/></method>
 <method name="Activate"><arg type="s" direction="in"/></method>
+<method name="Workspace"><arg type="u" direction="in"/></method>
 <method name="Launch"><arg type="s" direction="in"/></method>
 </interface></node>"""
+
+
+PRESENTATION = {
+    "foot.desktop": ("Terminal", "terminal"),
+    "kitty.desktop": ("Kitty", "kitty"),
+    "kdesystemsettings.desktop": ("Settings", "settings"),
+    "org.kde.discover.desktop": ("Discover", "store"),
+    "org.kde.plasma-systemmonitor.desktop": ("System Monitor", "monitor"),
+    "com.libretro.RetroArch.desktop": ("RetroArch", "retro"),
+    "org.kde.spectacle.desktop": ("Spectacle", "camera"),
+    "org.gnome.Nautilus.desktop": ("Nautilus", "folder"),
+    "org.kde.konsole.desktop": ("Konsole", "terminal"),
+    "org.freedesktop.IBus.Setup.desktop": ("Input Methods", "keyboard"),
+    "vim.desktop": ("Vim", "code"),
+    "lstopo.desktop": ("Hardware", "monitor"),
+    "footclient.desktop": ("Foot Client", "terminal"),
+    "foot-server.desktop": ("Foot Server", "terminal"),
+}
 
 
 def catalog(*_):
@@ -38,11 +63,16 @@ def catalog(*_):
         group = 4 if "Game" in tags else 3 if {"AudioVideo","Audio","Video","Graphics"} & set(tags) else 2 if "Development" in tags else 1
         icon = app.get_icon()
         source = icon.get_names()[0] if isinstance(icon,Gio.ThemedIcon) else icon.to_string() if icon else "application-x-executable"
-        if key in ("frost-files.desktop","frost-music.desktop","frost-weather.desktop","frost-calc.desktop","frost-notes.desktop"):
+        if key in ("frost-files.desktop","frost-music.desktop","frost-weather.desktop","frost-calc.desktop","frost-notes.desktop","frost-game.desktop"):
             source = "file:///usr/share/frost-desktop/icons/" + key[6:-8] + ".svg"
+            name = {"frost-calc.desktop": "Calculator"}.get(key, name.removeprefix("Frost "))
+        if key in PRESENTATION:
+            name, art = PRESENTATION[key]
+            source = "file:///usr/share/frost-desktop/icons/" + art + ".svg"
         rows.append(dict(id=key, name=name, category=group, icon=source,
                          search=(name+" "+key+" "+" ".join(app.get_keywords() or [])).lower()))
-    rows.sort(key=lambda a: (not a["id"].startswith("frost-"), a["name"].lower()))
+    rows.sort(key=lambda a: (0 if a["id"].startswith("frost-") else
+                             1 if a["id"] in list(PRESENTATION)[:7] else 2, a["name"].lower()))
     atomic(RUN/"apps.json",json.dumps(dict(user=getpass.getuser(), apps=rows)))
 
 
@@ -111,6 +141,9 @@ def child_window(window, proc):
 class Desktop:
     def __init__(self):
         self.windows = []
+        self.workspace = 1
+        self.request = {}
+        self.bridge = None
         self.guests = {}
         self.plasma = None
         self.plasma_ready = False
@@ -124,9 +157,25 @@ class Desktop:
         guest_ids = {guest["id"] for guest in self.guests.values()}
         apps = [w for w in self.windows if w["id"] not in guest_ids]
         atomic(RUN/"tasks.json", json.dumps({"windows": apps, "active": self.active,
-                                            "guests": list(self.guests)}))
+                                            "guests": list(self.guests), "workspace": self.workspace,
+                                            "compositor": "hyprland" if HYPR else "kwin",
+                                            "request": self.request}))
+
+    def updated(self, windows):
+        self.windows = windows
+        for name, guest in self.guests.items():
+            for w in self.windows:
+                if w["id"] == guest["id"] or child_window(w, guest["proc"]):
+                    guest["id"] = w["id"]
+                    if self.pending and self.pending[0] == name:
+                        self.finish(name)
+                    break
+        self.publish()
 
     def send(self, **action):
+        if self.bridge:
+            self.bridge.send(**action)
+            return
         if self.waiter:
             invocation, self.waiter = self.waiter, None
             invocation.return_value(GLib.Variant("(s)", (json.dumps(action),)))
@@ -164,13 +213,14 @@ class Desktop:
         if self.pending:
             self.fail("Previous desktop request cancelled.")
         self.pending = name, inv, time.monotonic()+30
-        if name == "frost" or (name in self.guests and self.guests[name]["id"]):
+        # Plain Hyprland uses the same native display, with Frost panels hidden.
+        if name == "frost" or (HYPR and name == "hyprland") or (name in self.guests and self.guests[name]["id"]):
             self.finish(name)
             return
         if name not in COMMANDS or not shutil.which(COMMANDS[name][0]):
             self.fail("Desktop unavailable. Install it with frost-env change.")
             return
-        if name == "kde":
+        if name == "kde" and not HYPR:
             # Plasma and Frost can use the same KWin display and application windows.
             if self.plasma is None:
                 env = dict(os.environ, KDE_FULL_SESSION="true", KDE_SESSION_VERSION="6",
@@ -180,13 +230,19 @@ class Desktop:
                 self.finish("kde")
             return
         if name not in self.guests:
-            env = dict(os.environ, XDG_CURRENT_DESKTOP={"hyprland":"Hyprland","niri":"niri"}[name],
+            env = dict(os.environ, XDG_CURRENT_DESKTOP={"hyprland":"Hyprland","niri":"niri","kde":"KDE"}[name],
                        XDG_SESSION_DESKTOP=name)
-            for key in ("FROST_DESKTOP","KDE_FULL_SESSION","KDE_SESSION_VERSION","QT_QUICK_BACKEND"):
+            for key in ("FROST_DESKTOP","KDE_FULL_SESSION","KDE_SESSION_VERSION","HYPRLAND_INSTANCE_SIGNATURE",
+                        "FROST_COMPOSITOR"):
                 env.pop(key, None)
-            if name == "hyprland":
+            command = COMMANDS[name]
+            if name == "kde":
+                env.update(KDE_FULL_SESSION="true", KDE_SESSION_VERSION="6")
+                command = ["kwin_wayland","--wayland-display",os.environ["WAYLAND_DISPLAY"],
+                           "--xwayland","--no-kactivities","plasmashell"]
+            elif name == "hyprland":
                 env["AQ_BACKEND"] = "wayland"
-            proc = subprocess.Popen(["dbus-run-session", "--", *COMMANDS[name]],
+            proc = subprocess.Popen(["dbus-run-session", "--", *command],
                                     start_new_session=True, env=env)
             self.guests[name] = dict(proc=proc, id="")
 
@@ -233,22 +289,18 @@ class Desktop:
             return
         if method == "Ready":
             os.environ["WAYLAND_DISPLAY"], os.environ["DISPLAY"] = args
+            if HYPR and not self.bridge:
+                self.bridge = Hyprland(self)
             self.monitor = Gio.AppInfoMonitor.get()
             self.monitor.connect("changed",catalog)
             catalog()
             name = read(SESSION)
             if name in COMMANDS:
                 self.switch(name)
-        elif method == "Windows":
-            self.windows = json.loads(args[0])
-            for name, guest in self.guests.items():
-                for w in self.windows:
-                    if child_window(w, guest["proc"]):
-                        guest["id"] = w["id"]
-                        if self.pending and self.pending[0] == name:
-                            self.finish(name)
-                        break
-            self.publish()
+        elif method == "Windows" and not HYPR:
+            self.updated(json.loads(args[0]))
+        elif method == "Workspace" and self.bridge:
+            self.bridge.workspace(args[0])
         elif method == "Switch":
             self.switch(args[0], inv)
             return
@@ -256,8 +308,16 @@ class Desktop:
             if (not any(g["id"] == args[0] for g in self.guests.values())
                     and any(w["id"] == args[0] for w in self.windows)):
                 self.send(id=args[0], toggle=True)
-        elif method == "Launch" and args[0] in ("launcher","terminal"):
-            subprocess.Popen(["krunner" if args[0]=="launcher" else "konsole"])
+        elif method == "Launch":
+            if args[0] == "terminal":
+                subprocess.Popen(["frost-action","terminal"])
+            elif args[0] in ("launcher","apps","controls","overview"):
+                if self.active == "frost":
+                    menu = "apps" if args[0]=="launcher" else args[0]
+                    self.request = dict(menu=menu, time=int(time.time()*1000))
+                    self.publish()
+                elif self.active == "hyprland":
+                    subprocess.Popen(["fuzzel"])
         inv.return_value(None)
 
 
@@ -271,4 +331,12 @@ if __name__ == "__main__":
     threading.Thread(target=monitor, daemon=True).start()
     loop = GLib.MainLoop()
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
-    loop.run()
+    try:
+        loop.run()
+    finally:
+        for guest in desktop.guests.values():
+            if guest["proc"].poll() is None:
+                try:
+                    os.killpg(guest["proc"].pid,signal.SIGTERM)
+                except ProcessLookupError:
+                    pass

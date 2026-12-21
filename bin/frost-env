@@ -9,7 +9,7 @@ case "${1:-}" in
 esac
 case "$target" in
     kde|plasma|kde-plasma) target=kde; binary=plasmashell; packages=(plasma-desktop);;
-    frost) binary=kwin_wayland; packages=(kwin);;
+    frost) binary=Hyprland; packages=(hyprland foot fuzzel);;
     gnome) binary=gnome-shell; packages=(gnome-shell gnome-session);;
     niri) binary=niri; packages=(niri foot fuzzel);;
     hyprland) binary=Hyprland; packages=(hyprland foot fuzzel);;
@@ -32,25 +32,32 @@ switch_host() {
         --object-path /Desktop --method org.frost.Desktop.Switch "$target" >/dev/null
 }
 
-if [[ $target == gnome && -n ${FROST_BUS:-} ]]; then
+if [[ -n ${FROST_BUS:-} && ( $target == gnome || ( $target == kde && ${FROST_COMPOSITOR:-} == hyprland ) ) ]]; then
     if sudo -n true 2>/dev/null; then
-        sudo -n /usr/bin/frost-gnome-seat
+        sudo -n /usr/bin/frost-gnome-seat --start "$target"
     else
-        pkexec /usr/bin/frost-gnome-seat
+        pkexec /usr/bin/frost-gnome-seat --start "$target"
     fi
     save_choice
 elif [[ -n ${FROST_BUS:-} ]]; then
     switch_host "$FROST_BUS"
-elif [[ $target != gnome && ${XDG_CURRENT_DESKTOP:-} == GNOME && -r /run/frost-gnome-$UID ]]; then
-    vt=$(cat "/run/frost-gnome-$UID")
-    save_choice
+elif [[ ${XDG_CURRENT_DESKTOP:-} =~ ^(GNOME|KDE)$ && -r /run/frost-${XDG_CURRENT_DESKTOP,,}-$UID ]]; then
+    vt=$(cat "/run/frost-${XDG_CURRENT_DESKTOP,,}-$UID")
     for sid in $(loginctl list-sessions --no-legend | awk -v u="$UID" '$2==u {print $1}'); do
         if [[ $(loginctl show-session "$sid" -p VTNr --value) == "$vt" ]]; then
             loginctl activate "$sid"
-            switch_host "$(cat "$XDG_RUNTIME_DIR/frost/host-bus")"
-            break
+            if [[ $target == gnome || $target == kde ]]; then
+                sudo /usr/bin/frost-gnome-seat --start "$target"
+                save_choice
+            else
+                switch_host "$(cat "$XDG_RUNTIME_DIR/frost/host-bus")"
+            fi
+            echo "Default desktop: $target"
+            exit 0
         fi
     done
+    echo "Frost session unavailable." >&2
+    exit 1
 else
     save_choice
     echo "Selected $target for the next Frost login."

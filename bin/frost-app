@@ -1,7 +1,9 @@
 #!/usr/bin/python
 import ast
+import configparser
 import json
 import operator
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +20,41 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango
 ASSETS = Path("/usr/share/frost-desktop")
 HOME = Path.home()
 V = Gtk.Orientation.VERTICAL
+
+
+def appearance(sheet):
+    """Refresh open windows when Qt saves the per-user shell preferences."""
+    config = Path(GLib.get_user_config_dir())/"frost"
+    config.mkdir(parents=True, exist_ok=True)
+    colors = {
+        "Alpenglow": ("#271e39", "#faf5ff", "#684496", "#d8c6ff", "Alpenglow.png"),
+        "Glacier": ("#12253e", "#f1f7ff", "#265e98", "#b7daff", "Aurora.png"),
+        "Dawn": ("#321f32", "#fff5f7", "#89415d", "#ffc3d5", "Dawn.svg"),
+    }
+    css = (ASSETS/"apps.css").read_text()
+    def refresh():
+        prefs = configparser.ConfigParser(interpolation=None)
+        try:
+            prefs.read(config/"appearance.ini")
+            night = prefs.getboolean("General","night",fallback=False)
+            name = prefs.get("General","wallpaper",fallback="Alpenglow")
+        except (ValueError,configparser.Error):
+            night, name = False, "Alpenglow"
+        dark, light, primary, accent, file = colors.get(name,colors["Alpenglow"])
+        palette = dict(ink=light if night else dark, background=dark if night else light,
+                       primary=accent if night else primary, button_fg=dark if night else "white",
+                       field="mix(@background,@ink,0.06)" if night else "white")
+        body = css.replace("Alpenglow.png",file)
+        for key,value in palette.items():
+            body = re.sub(rf"@define-color {key} [^;]+;", f"@define-color {key} {value};", body)
+        sheet.load_from_data(body.encode())
+    def changed(monitor, item, other, event):
+        if any(f and f.get_basename()=="appearance.ini" for f in (item,other)):
+            refresh()
+    watcher = Gio.File.new_for_path(str(config)).monitor_directory(Gio.FileMonitorFlags.NONE,None)
+    watcher.connect("changed", changed)
+    refresh()
+    return watcher
 
 
 def style(widget, name):
@@ -114,7 +151,7 @@ class Window(Gtk.Window):
                     continue
                 tile = style(Gtk.Button(), "tile")
                 box = Gtk.Box(orientation=V, spacing=7)
-                pic = Gtk.Image.new_from_file(str(ASSETS/"icons/files.svg")) if path.is_dir() else Gtk.Image.new_from_icon_name("text-x-generic", Gtk.IconSize.DIALOG)
+                pic = Gtk.Image.new_from_file(str(ASSETS/"icons/folder.svg")) if path.is_dir() else Gtk.Image.new_from_icon_name("text-x-generic", Gtk.IconSize.DIALOG)
                 pic.set_pixel_size(66)
                 box.add(pic)
                 box.add(Gtk.Label(label=path.name, max_width_chars=14, ellipsize=Pango.EllipsizeMode.MIDDLE))
@@ -177,7 +214,7 @@ class Window(Gtk.Window):
         self.header.pack_end(btn("Save", save, "blue"))
 
     def calc(self):
-        self.set_default_size(350, 450)
+        self.set_default_size(356, 492)
         column = Gtk.Box(orientation=V, spacing=14, margin=18)
         self.add(column)
         display = style(Gtk.Entry(xalign=1, max_length=160, width_chars=10), "display")
@@ -202,7 +239,9 @@ class Window(Gtk.Window):
             display.set_position(-1)
         display.connect("activate", lambda _: press("="))
         for i, key in enumerate("C()⌫789/456*123-0.=+"):
-            grid.attach(btn(key, lambda k=key: press(k), "blue" if key == "=" else "key"), i%4, i//4, 1, 1)
+            kind = "equals" if key == "=" else "clear" if key == "C" else "operator" if key in "()+-*/⌫" else "number"
+            symbol = {"*":"×", "/":"÷", "-":"−"}.get(key,key)
+            grid.attach(style(btn(symbol,lambda k=key:press(k),"key"),kind), i%4, i//4, 1, 1)
 
     def weather(self):
         column = style(Gtk.Box(orientation=V, spacing=20), "sky")
@@ -260,7 +299,7 @@ if __name__ == "__main__":
         sys.exit("Choose files, music, weather, notes or calc.")
     GLib.set_prgname("frost-"+app)
     sheet = Gtk.CssProvider()
-    sheet.load_from_path(str(ASSETS/"apps.css"))
+    monitor = appearance(sheet)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), sheet, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     win = Window(app)
     Gtk.main()

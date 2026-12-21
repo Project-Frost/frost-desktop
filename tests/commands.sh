@@ -40,5 +40,10 @@ bash bin/frost-env setdefault
 test "$(bash bin/frost-env status)" = frost
 bash install.sh "$tmp/root"
 test -x "$tmp/root/usr/bin/frost-app"
+test -x "$tmp/root/usr/bin/frost-action"
 test -s "$tmp/root/usr/share/frost-desktop/icons/files.svg"
 test -s "$tmp/root/usr/share/kwin/scripts/frosttasks/contents/code/main.js"
+for asset in hyprland.lua hyprlock.conf foot.ini frost_hypr.py Dock.qml Panel.qml Overview.qml Alpenglow.png; do
+    test -s "$tmp/root/usr/share/frost-desktop/$asset"
+done
+grep -q '^DesktopNames=Hyprland' "$tmp/root/usr/share/wayland-sessions/00-frost.desktop"

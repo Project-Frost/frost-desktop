@@ -1,111 +1,194 @@
 import QtQuick
 import QtQuick.Window
-import org.kde.layershell as Shell
+import QtQuick.Controls as Controls
 import org.kde.kirigami as K
 
-Window {
+FocusScope {
+    focus:true
     id: win
     required property var bar
-    flags: Qt.FramelessWindowHint
-    color: "transparent"
-    width: Math.min(484,Math.max(320, Screen.width-24))
-    height: Math.min(552,Math.max(300, Screen.height-84))
-    Shell.Window.anchors: Shell.Window.AnchorLeft | Shell.Window.AnchorBottom
-    Shell.Window.layer: Shell.Window.LayerTop
-    Shell.Window.scope: "frost-start"
-    Shell.Window.margins.left: 12
-    Shell.Window.margins.bottom: 6
-    Shell.Window.keyboardInteractivity: Shell.Window.KeyboardInteractivityExclusive
-    visible: true
+    readonly property var theme:bar.theme
+    width: Math.min(524,Math.max(300,Screen.width-24))
+    height: Math.min(607,Math.max(285,Screen.height-bar.height-70))
     property int category: 0
     property bool list: false
     property bool power: false
     property var catalog: ({user:"",apps:[]})
+    readonly property string query:search.text.trim().toLowerCase()
     readonly property var matches: catalog.apps.filter(a=>
-        (!category || a.category===category) && a.search.includes(search.text.trim().toLowerCase()))
-    onMatchesChanged: grid.currentIndex=0
-    onActiveChanged: if (!active && visible) bar.menu=""
+        (!category || a.category===category) && a.search.includes(query))
+    onMatchesChanged: {
+        grid.currentIndex=0
+        grid.positionViewAtBeginning()
+    }
+
     Component.onCompleted: {
         const req=new XMLHttpRequest()
-        req.onload=()=>catalog=JSON.parse(req.responseText)
+        req.onload=()=>{ if(req.responseText) catalog=JSON.parse(req.responseText) }
         req.open("GET",bar.runtime+"apps.json")
         req.send()
-        requestActivate()
         search.forceActiveFocus()
     }
-    function run(i) { if(matches[i]) bar.launch("desktop:"+matches[i].id) }
-    component Caption: Text {
-        color:"#272039"; font.pixelSize:13; textFormat:Text.PlainText
-        anchors.centerIn:parent; horizontalAlignment:Text.AlignHCenter; elide:Text.ElideRight
+    function run(i) {
+        const entry=matches[i]
+        if(entry) bar.launch(entry.id==="foot.desktop" ? "terminal" : "desktop:"+entry.id)
     }
     component Button: Rectangle {
-        property string icon:""
+        id: button
+        required property string icon
+        required property string hint
+        property color tint:win.theme.container
         signal clicked()
-        width:38; height:36; radius:18
-        color:hot.containsMouse?"#dfd1f6":"transparent"
-        K.Icon {anchors.centerIn:parent; width:21;height:21;color:"#272039";isMask:true;source:parent.icon;visible:!!parent.icon}
-        MouseArea {id:hot; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; onClicked:parent.clicked()}
+        width:40; height:40; radius:hot.containsMouse ? 14 : 20
+        color:hot.containsMouse ? win.theme.accent : tint
+        Behavior on radius {NumberAnimation{duration:120}}
+        Glyph {
+            anchors.centerIn:parent; width:20; height:20; name:button.icon
+            ink:hot.containsMouse ? win.theme.deep : win.theme.ink
+        }
+        Controls.ToolTip.visible:hot.containsMouse
+        Controls.ToolTip.delay:420
+        Controls.ToolTip.text:hint
+        Accessible.name:hint
+        MouseArea { id:hot; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; onClicked:button.clicked() }
     }
-    Rectangle {
-        anchors.fill:parent; radius:34; color:"#f5f0ff"
+    Surface {
+        id: pane
+        anchors.fill:parent; anchors.margins:4; anchors.bottomMargin:9
+        radius:34; fill:win.theme.surface; edge:win.theme.edge
         opacity:0
-        NumberAnimation on opacity {from:0;to:1;duration:140}
+        NumberAnimation on opacity { from:0; to:1; duration:135 }
         Rectangle {
-            x:16; y:16; width:parent.width-32; height:42; radius:23; color:"#e4dbf7"
-            K.Icon {x:12;y:11;width:20;height:20;color:"#272039";isMask:true;source:"edit-find"}
+            x:18; y:18; width:parent.width-36; height:52; radius:26
+            color:win.theme.container
+            Glyph { x:17; anchors.verticalCenter:parent.verticalCenter; name:"search"; ink:win.theme.primary }
             TextInput {
-                id:search; x:42; width:parent.width-78; anchors.verticalCenter:parent.verticalCenter
-                color:"#272039"; font.pixelSize:16; clip:true; focus:true; selectionColor:"#7450ae"
-                Text {visible:!search.text; text:"Search apps"; color:"#5b526d";font:search.font}
-                Keys.onEscapePressed:bar.menu=""
+                id:search
+                x:53; width:parent.width-106; anchors.verticalCenter:parent.verticalCenter
+                color:win.theme.ink; font.pixelSize:17; font.family:win.theme.font
+                clip:true; focus:true; selectByMouse:true
+                selectionColor:win.theme.primary; selectedTextColor:win.theme.contrast
+                Text {visible:!search.text; text:"Search apps"; color:win.theme.sub; font:search.font}
+                Keys.onEscapePressed:if(win.power) win.power=false; else win.bar.menu=""
                 Keys.onDownPressed:grid.moveCurrentIndexDown()
                 Keys.onUpPressed:grid.moveCurrentIndexUp()
                 Keys.onRightPressed:if(!text) grid.moveCurrentIndexRight()
                 Keys.onLeftPressed:if(!text) grid.moveCurrentIndexLeft()
+                Keys.onTabPressed:win.category=(win.category+1)%5
+                Keys.onBacktabPressed:win.category=(win.category+4)%5
+                onTextChanged:win.power=false
                 onAccepted:win.run(grid.currentIndex)
             }
-            Button {anchors.right:parent.right;y:3;icon:"window-close";onClicked:bar.menu=""}
+            Button {
+                anchors.right:parent.right; anchors.rightMargin:6; y:6
+                icon:"close"; hint:search.text ? "Clear search" : "Close menu"
+                onClicked:if(search.text) search.clear(); else win.bar.menu=""
+            }
         }
-        Row {
-            x:16;y:70;spacing:5
-            Repeater {
-                model:["All apps","Productivity","Dev tools","Multimedia","Games"]
-                Button {
-                    required property int index
-                    required property string modelData
-                    width:(win.width-52)/5;height:29;radius:15
-                    color:index===win.category?"#654599":"#e7dff5"
-                    Caption {text:parent.modelData;font.pixelSize:12;color:parent.index===win.category?"white":"#392b51"}
-                    onClicked:{win.category=index; search.forceActiveFocus()}
+        Flickable {
+            x:18; y:83; width:parent.width-36; height:34; clip:true
+            contentWidth:cats.width; boundsBehavior:Flickable.StopAtBounds
+            Row {
+                id:cats
+                spacing:6
+                Repeater {
+                    model:["All apps","Productivity","Dev tools","Multimedia","Games"]
+                    Rectangle {
+                        required property int index
+                        required property string modelData
+                        readonly property bool selected:index===win.category
+                        width:tag.implicitWidth+22; height:33; radius:17
+                        color:selected ? win.theme.primary : catHit.containsMouse ? win.theme.accent : win.theme.container
+                        Text {
+                            id:tag; anchors.centerIn:parent; text:parent.modelData
+                            font {pixelSize:13; weight:Font.DemiBold; family:win.theme.font}
+                            color:parent.selected ? win.theme.contrast : catHit.containsMouse ? win.theme.deep : win.theme.ink
+                        }
+                        MouseArea {
+                            id:catHit; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor
+                            onClicked:{win.category=parent.index; win.power=false; search.forceActiveFocus()}
+                        }
+                    }
                 }
             }
         }
         GridView {
-            id:grid;x:12;y:111;width:parent.width-24;height:parent.height-179;clip:true
-            cellWidth:width/(win.list?1:5);cellHeight:win.list?52:Math.min(90,Math.max(72,Math.floor(height/4)))
-            model:win.matches; boundsBehavior:Flickable.StopAtBounds
-            Caption {visible:!grid.count;text:"No matching apps";color:"#594872"}
-            delegate:Rectangle {
-                required property int index
+            id:grid
+            x:16; y:132
+            width:parent.width-32; height:parent.height-y-77
+            cellWidth:Math.floor(width/(win.list ? 1 : Math.max(3,Math.floor(width/91))))
+            cellHeight: win.list ? 55 : 94
+            model:win.matches; clip:true; boundsBehavior:Flickable.StopAtBounds
+            Controls.ScrollBar.vertical:Controls.ScrollBar{width:5}
+            delegate: Rectangle {
+                id:app
                 required property var modelData
-                width:grid.cellWidth;height:grid.cellHeight;radius:22
-                color:hit.containsMouse?"#d9c6fa":GridView.isCurrentItem?"#e8dcfb":"transparent"
-                K.Icon {width:win.list?34:42;height:width;x:win.list?10:(parent.width-width)/2;y:8
-                    source:modelData.icon;fallback:"application-x-executable"}
-                Text {x:win.list?56:3;width:parent.width-x-3;y:win.list?16:55;color:"#272039";font.pixelSize:12
-                    text:modelData.name;textFormat:Text.PlainText;elide:Text.ElideRight
-                    horizontalAlignment:win.list?Text.AlignLeft:Text.AlignHCenter}
-                MouseArea {id:hit;anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor;onClicked:win.run(index)}
+                required property int index
+                readonly property bool localIcon:modelData.icon.startsWith("file:")
+                width:grid.cellWidth-2; height:grid.cellHeight-3
+                radius:22
+                color:hit.pressed ? win.theme.accent : hit.containsMouse || (GridView.isCurrentItem && (win.query || index>0)) ? win.theme.container : "transparent"
+                Item {
+                    width:win.list ? 36 : 47; height:width; x:win.list?12:Math.round((parent.width-width)/2); y:win.list?8:9
+                    scale: hit.containsMouse ? 1.07 : 1
+                    Behavior on scale {NumberAnimation{duration:125}}
+                    Image {
+                        anchors.fill:parent; visible:app.localIcon; sourceSize.width:96
+                        source:visible ? app.modelData.icon : ""
+                        fillMode:Image.PreserveAspectFit
+                    }
+                    K.Icon {
+                        anchors.fill:parent; visible:!app.localIcon
+                        source:visible ? app.modelData.icon : ""; fallback:"application-x-executable"
+                    }
+                }
+                Text {
+                    id:name; x:win.list?62:4; width:parent.width-x-4; y:win.list?16:61
+                    color:hit.pressed ? win.theme.deep : win.theme.ink
+                    text:app.modelData.name; textFormat:Text.PlainText
+                    font { pixelSize:win.list ? 14 : 12; family:win.theme.font; weight:Font.Medium }
+                    elide:Text.ElideRight; horizontalAlignment:win.list?Text.AlignLeft:Text.AlignHCenter
+                }
+                Controls.ToolTip.visible:name.truncated && hit.containsMouse
+                Controls.ToolTip.text:app.modelData.name
+                Controls.ToolTip.delay:380
+                MouseArea {
+                    id:hit; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor
+                    onClicked:win.run(app.index)
+                }
+            }
+            Text {
+                anchors.centerIn:parent; visible:!grid.count; color:win.theme.sub
+                font.pixelSize:15; text:"No matching apps"
             }
         }
-        Rectangle {x:18;y:parent.height-61;width:parent.width-36;height:1;color:"#d6cce2"}
+        Rectangle {x:23; y:parent.height-71; width:parent.width-46; height:1; color:win.theme.container}
         Row {
-            x:16;y:parent.height-49;spacing:4
-            Button {icon:"user-identity";onClicked:bar.launch("settings")}
-            Item {width:win.width-200;height:36; Caption {width:parent.width;text:win.power?"Power off?":win.catalog.user;horizontalAlignment:Text.AlignLeft}}
-            Button {icon:win.power?"dialog-ok":"system-shutdown";onClicked:if(win.power) bar.launch("poweroff");else win.power=true}
-            Button {icon:win.power?"dialog-cancel":"folder";onClicked:if(win.power) win.power=false;else bar.launch("files")}
-            Button {icon:win.list?"view-grid":"view-list-details";onClicked:win.list=!win.list}
+            x:20; y:parent.height-56; spacing:8
+            Rectangle {
+                height:40; width:40; radius:20; color:win.theme.warm
+                Text {
+                    anchors.centerIn:parent; color:win.theme.deep; font.bold:true; font.pixelSize:18
+                    text:win.catalog.user.charAt(0).toUpperCase()
+                }
+                MouseArea {anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked:win.bar.launch("settings")}
+            }
+            Text {
+                width:pane.width-232; height:40; text:win.power?"Power off?":win.catalog.user
+                font {pixelSize:15; family:win.theme.font; weight:Font.DemiBold}
+                color:win.theme.ink; textFormat:Text.PlainText
+                elide:Text.ElideRight; verticalAlignment:Text.AlignVCenter
+            }
+            Button {icon:win.list?"grid":"list"; hint:win.list?"Grid view":"List view"; onClicked:win.list=!win.list}
+            Button {
+                icon:win.power?"close":"folder"; hint:win.power?"Cancel":"Files"
+                onClicked:if(win.power) win.power=false; else win.bar.launch("files")
+            }
+            Button {
+                icon:win.power?"check":"power"; tint:win.power?"#ef907c":win.theme.container
+                hint:win.power?"Confirm power off":"Power off"
+                onClicked:if(win.power) win.bar.launch("poweroff"); else win.power=true
+            }
         }
     }
 }

@@ -1,0 +1,36 @@
+#!/bin/bash
+# Fixed desktop actions, shared by the shell and Hyprland keybindings.
+set -euo pipefail
+assets=/usr/share/frost-desktop
+case ${1:-} in
+    terminal) exec foot --config="$assets/foot.ini" ;;
+    apps|controls|overview)
+        exec gdbus call --session --dest org.frost.Desktop --object-path /Desktop \
+            --method org.frost.Desktop.Launch "$1" ;;
+    lock)
+        if [[ -d /run/frost/sfs ]]; then
+            exec frost-notify 'Live session' 'Locking is available after installing Frost.'
+        elif [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+            exec hyprlock --config "$assets/hyprlock.conf"
+        else
+            exec loginctl lock-session
+        fi ;;
+    screenshot|region)
+        opts=()
+        if [[ $1 == region ]]; then
+            region=$(slurp -b 1c142674 -c d8c6ffff -w 2) || exit 0
+            [[ -n $region ]] || exit 0
+            opts=(-g "$region")
+        fi
+        folder=$(xdg-user-dir PICTURES 2>/dev/null || true)
+        folder=${folder:-$HOME/Pictures}/Screenshots
+        mkdir -p "$folder"
+        file=$(mktemp "$folder/Frost-$(date +%Y%m%d-%H%M%S)-XXXXXX.png")
+        if ! grim "${opts[@]}" "$file"; then
+            rm -f -- "$file"
+            exec frost-notify 'Screenshot failed' 'Could not capture the display.'
+        fi
+        wl-copy --type image/png <"$file" || true
+        exec frost-notify 'Screenshot saved' "$file" camera-photo ;;
+    *) exit 2 ;;
+esac

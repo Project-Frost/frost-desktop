@@ -3,12 +3,20 @@ set -eu
 [[ ${FROST_DESKTOP:-} == 1 ]] || exit 0
 dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
 assets=/usr/share/frost-desktop
-mkdir -p "$dir"
+mkdir -p "$dir" "$XDG_RUNTIME_DIR/frost"
 printf '%s\n' "$FROST_BUS" >"$XDG_RUNTIME_DIR/frost/host-bus"
 exec >>"$dir/shell.log" 2>&1
 dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE FROST_BUS
+if [[ ${FROST_COMPOSITOR:-} == hyprland ]]; then
+    dbus-update-activation-environment HYPRLAND_INSTANCE_SIGNATURE FROST_COMPOSITOR
+    frost-statusd >"$dir/desktop.log" 2>&1 &
+    broker=$!
+    trap 'kill "$broker" 2>/dev/null || true' EXIT
+    gdbus wait --session --timeout 8 org.frost.Desktop
+fi
 /usr/lib/polkit-kde-authentication-agent-1 &
 gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Ready "$WAYLAND_DISPLAY" "${DISPLAY:-}"
+touch "$XDG_RUNTIME_DIR/frost/ready"
 # Only the trusted shell can read its runtime files. Never execute arbitrary log text.
 while IFS= read -r line; do
     case "$line" in
@@ -20,14 +28,26 @@ while IFS= read -r line; do
                 gtk-launch "$id" </dev/null &
             fi ;;
         "qml: launch:poweroff") loginctl poweroff & ;;
+        "qml: launch:game") frost-game </dev/null & ;;
         "qml: launch:settings") systemsettings </dev/null & ;;
-        "qml: launch:terminal") konsole </dev/null & ;;
+        "qml: launch:terminal") frost-action terminal </dev/null & ;;
         "qml: launch:launcher") krunner </dev/null & ;;
         "qml: launch:network") systemsettings kcm_networkmanagement </dev/null & ;;
         "qml: launch:mute") wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle & ;;
+        "qml: volume:"*)
+            level=${line##*:}
+            if [[ $level =~ ^([0-9]|[1-9][0-9]|100)$ ]]; then
+                wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ "${level}%" &
+            fi ;;
         "qml: launch:up") wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+ & ;;
         "qml: launch:down") wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- & ;;
-        "qml: launch:lock") loginctl lock-session & ;;
+        "qml: launch:lock"|"qml: launch:region"|"qml: launch:screenshot")
+            frost-action "${line##*:}" </dev/null & ;;
+        "qml: workspace:"*)
+            number=${line##*:}
+            if [[ $number =~ ^([1-9]|10)$ ]]; then
+                gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Workspace "$number" &
+            fi ;;
         "qml: task:"*) gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Activate "${line##*:}" & ;;
         *) printf '%s\n' "$line" ;;
     esac

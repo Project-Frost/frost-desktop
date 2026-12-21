@@ -1,1 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#d2e3fa"/></linearGradient></defs><rect x="4" y="4" width="56" height="56" rx="15" fill="url(#g)" stroke="#fff" stroke-opacity=".5"/><path d="M4 22V18Q4 4 18 4H46Q60 4 60 18V22Z" fill="#ffbd2e"/><path stroke="#92aaca" stroke-width="2.5" stroke-linecap="round" d="M15 31H49M15 39H49M15 47H38"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs><linearGradient id="tint" x1="20%" y1="0%" x2="70%" y2="100%"><stop stop-color="#cbfbe4"/><stop offset="1" stop-color="#84dfbe"/></linearGradient></defs>
+<circle cx="32" cy="32" r="32" fill="url(#tint)"/>
+<circle cx="32" cy="32" r="31.3" fill="none" stroke="#fff" stroke-opacity=".35" stroke-width="1.4"/>
+<rect x="15" y="14" width="35" height="39" rx="6" fill="#23896f" transform="rotate(7 32 32)"/>
+<path d="M19 12H41Q47 12 47 18V40L37 50H19Q13 50 13 44V18Q13 12 19 12Z" fill="#fffef1"/>
+<path d="M37 50V43Q37 40 40 40H47Z" fill="#5cccc0"/>
+<path d="M21 22H39M21 29H39M21 36H31" stroke="#268678" stroke-width="3" stroke-linecap="round"/>
+</svg>

@@ -5,7 +5,7 @@ if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
     exec dbus-run-session -- "$0"
 fi
 export XDG_SESSION_TYPE=wayland FROST_BUS="$DBUS_SESSION_BUS_ADDRESS"
-export XDG_CURRENT_DESKTOP=KDE XDG_SESSION_DESKTOP=KDE FROST_DESKTOP=1
+export XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=frost FROST_DESKTOP=1
 mkdir -p "$dir"
 xdg-user-dirs-update || true
 # Adapt the examples installed with these compositor versions on first use.
@@ -19,14 +19,11 @@ fi
 if [[ -f "$cfg/niri/config.kdl" ]] && grep -Fq '"Return to Frost" { spawn "frost-env" "setdefault"; }' "$cfg/niri/config.kdl"; then
     sed -i '/"Return to Frost" { spawn "frost-env" "setdefault"; }/d' "$cfg/niri/config.kdl"
 fi
-if [[ ! -e "$cfg/hypr/hyprland.lua" && ! -e "$cfg/hypr/hyprland.conf" && -r /usr/share/hypr/hyprland.lua ]]; then
-    mkdir -p "$cfg/hypr"
-    sed -e 's/"kitty"/"foot"/' -e 's/"dolphin"/"frost-app files"/' -e 's/"hyprlauncher"/"fuzzel"/' \
-        /usr/share/hypr/hyprland.lua >"$cfg/hypr/hyprland.lua"
-fi
-# Virtio also exposes a render node with virgl disabled.
+# Virtio can expose a render node without 3D acceleration. Keep Mesa and Qt
+# on software rendering on this VM, while physical GPUs keep acceleration.
 if grep -qs '^QEMU' /sys/class/dmi/id/sys_vendor || ! compgen -G '/dev/dri/renderD*' >/dev/null; then
-    export QT_QUICK_BACKEND=software LP_NUM_THREADS=1
+    export FROST_SOFTWARE=1 QT_QUICK_BACKEND=software LP_NUM_THREADS=2
+    export LIBGL_ALWAYS_SOFTWARE=1 AQ_NO_MODIFIERS=1
 fi
 # dinit does not run systemd user socket units.
 if [[ -n ${XDG_RUNTIME_DIR:-} && ! -S $XDG_RUNTIME_DIR/pipewire-0 ]]; then
@@ -47,12 +44,26 @@ if [[ ! -f $dir/theme-v1 ]]; then
     kwriteconfig6 --file plasma-welcomerc --group General --key LastSeenVersion 6.8.4
     touch "$dir/theme-v1"
 fi
-kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled true
-export XDG_SESSION_DESKTOP=frost
 if [[ -f $dir/session && $(cat "$dir/session") == gnome ]]; then
     exec frost-gnome
 fi
-# Only Niri and Hyprland run inside KWin.
+
+run="$XDG_RUNTIME_DIR/frost"
+mkdir -p -m 700 "$run"
+rm -f -- "$run/ready"
+if [[ $(cat "$dir/session" 2>/dev/null || true) != kde ]] && ! grep -qw nomodeset /proc/cmdline && compgen -G '/dev/dri/card*' >/dev/null; then
+    export FROST_COMPOSITOR=hyprland
+    kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled false
+    result=0
+    start-hyprland -- --config /usr/share/frost-desktop/hyprland.lua >"$dir/hyprland.log" 2>&1 || result=$?
+    # A normal logout must not open another session.
+    if [[ -e "$run/ready" ]]; then exit "$result"; fi
+    printf 'Hyprland failed before the shell started. See %s/hyprland.log\n' "$dir" >&2
+fi
+# Recovery path for the safe graphics boot option or failed DRM initialization.
+export FROST_COMPOSITOR=kwin XDG_CURRENT_DESKTOP=KDE
+unset HYPRLAND_INSTANCE_SIGNATURE
+kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled true
 frost-statusd >"$dir/desktop.log" 2>&1 &
 broker=$!
 trap 'kill "$broker" 2>/dev/null || true' EXIT

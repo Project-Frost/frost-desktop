@@ -1,22 +1,53 @@
 # Frost Desktop
 
-Frost is a custom Wayland desktop built on KDE's KWin and Plasma libraries.
-One Qt Quick process draws the Aurora background, taskbar, application menu,
-Control Centre, media island and notifications. KWin supplies the window list,
-focus and minimisation. The standard Plasma session remains a separate SDDM choice.
+Frost is a Wayland desktop for Hyprland. The default login starts
+`start-hyprland` with Frost's Lua configuration. One Qt Quick process draws
+the wallpaper, workspace strip, dock, apps menu, quick settings, calendar
+and notifications. The window list follows Hyprland's event socket. The
+Frost greeter starts the user's saved desktop.
 
 ## Getting around
 
-- Click the snowflake for applications. **Meta + Space** opens KRunner.
+- Click the snowflake for applications. Type to filter, press Tab to change
+  category, use arrow keys to select an app and press Enter to launch it.
+  The list icon changes the grid to a list. Escape closes the menu.
 - Click a running application to minimise or restore it. Middle-click a pin
-  to open another window. **Ctrl + Alt + T** opens Konsole.
-- Click the clock for network settings and volume. Scroll
-  over the clock to change volume. Click the island for MPRIS playback controls.
+  to open another window. The upper left button opens the window list.
+  Click a workspace number to switch or use the mouse wheel over the strip.
+- Click the status area for network, volume, color mode and **Personalize**.
+  Choose Alpenglow, Glacier or Dawn to change the wallpaper and shell colors.
+  The clock can use a flower dial, digital digits or be hidden. Choices are
+  saved per user in `~/.config/frost/appearance.ini`. Scroll on the time
+  to adjust volume.
+- Click the top pill for the calendar. Use its arrows to change month and
+  click the month to return to today. An active MPRIS player replaces the
+  calendar with track information and playback controls.
 - Use `frost-notify "Title" "Message"` to show a Frost notification.
+
+## Hyprland shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Super + Space / Tab / A | Apps / windows / quick settings |
+| Super + Enter or Ctrl + Alt + T | Open Frost Terminal (foot) |
+| Super + E / N / G | Files / Notes / Game Mode |
+| Super + 1 through 0 | Switch to workspaces 1 through 10 |
+| Super + Shift + number | Send the focused window to that workspace |
+| Super + arrow / Super + Shift + arrow | Focus / move a tile |
+| Super + left or right drag | Move or resize a window |
+| Super + V / F / J | Toggle floating / fullscreen / split orientation |
+| Super + Q or Alt + F4 | Close the focused window |
+| Super + L | Lock an installed session with hyprlock |
+| Print / Super + Shift + S | Capture the display / a selection |
+
+Screenshots are saved in Pictures/Screenshots and copied to the clipboard.
+Frost uses rounded tiles with a two-color border and a three-finger horizontal
+workspace gesture. Software rendering disables blur, shadows and compositor
+animations. The **safe graphics** boot entry uses KWin for recovery.
 
 ## Switching desktops
 
-Choose **Frost Desktop** at sign-in. Use these terminal commands to select your default desktop.
+Use these terminal commands to select your default desktop.
 
 ```sh
 frost-env change kde       # aliases: plasma, kde-plasma
@@ -27,9 +58,11 @@ frost-env setdefault
 frost-env status
 ```
 
-`frost-env setdefault` restores Frost. KDE Plasma replaces the Frost shell
-on the same KWin display. Open applications stay visible across that switch.
-Niri and Hyprland have separate D-Bus sessions in fullscreen Wayland windows.
+`frost-env setdefault` restores Frost. In a native Frost session,
+`frost-env change hyprland` hides the panels and desktop clock without
+restarting Hyprland. Super + Space then opens fuzzel. Use Super + Enter for
+a terminal. KDE Plasma runs on tty9 when switching from Frost on Hyprland. Niri runs
+in a fullscreen Wayland window with a separate D-Bus session. The recovery desktop can run Plasma on KWin directly.
 GNOME Shell runs as a native display server on tty8 via PAM and elogind.
 The installed system may ask for administrator authentication. Console switching does not change the saved desktop. GNOME Shell runs without
 GDM, so GNOME screen locking is unavailable. Switching consoles leaves both
@@ -55,7 +88,7 @@ Use `python3 tests/games.py` for the library fixtures.
 ## Installation
 
 Run `bash install.sh /target-root` on a Frost Linux desktop image.
-The shell uses KWin 6, Qt Quick, LayerShellQt, Kirigami, Plasma MPRIS,
+The shell uses Hyprland with the 0.57 Lua API, Qt Quick, LayerShellQt, Kirigami, Plasma MPRIS,
 Python with PyGObject, PipeWire, WirePlumber and NetworkManager. The
 desktop image also provides Niri, Foot, Fuzzel, GNOME Shell, SDL2, GTK 3, RetroArch
 and Hyprland. Run `bash tests/commands.sh` to check CLI selection and staging.

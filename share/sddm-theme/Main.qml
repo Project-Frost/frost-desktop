@@ -1,235 +1,154 @@
-// Frost SDDM greeter — one centred card over the Aurora wallpaper.
-// Mirrors the desktop shell: translucent dark pill, rounded corners,
-// pale-blue accent on focus, LunariaOS-style typography.
 import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
-import SddmComponents 2.0
+import QtQuick.Controls as Controls
 
 Rectangle {
-    id: root
-    width: 1920
-    height: 1080
-    color: "#050a14"
+    id:root
+    width:1280; height:800
+    color:"#271e39"
+    readonly property bool compact:height<650
+    property string message:""
+    property bool waiting:false
+    property date now:new Date()
+    Timer {interval:10000; repeat:true; running:true; onTriggered:root.now=new Date()}
 
-    property int selectedUser: userModel.lastIndex >= 0 ? userModel.lastIndex : 0
-    property string userName: userModel.data(userModel.index(selectedUser, 0), Qt.UserRole + 1) || ""
-    property string message: ""
-
-    // Background — the same Aurora art the installed desktop uses.
     Image {
-        anchors.fill: parent
-        source: "Aurora.png"
-        fillMode: Image.PreserveAspectCrop
-        asynchronous: true
+        anchors.fill:parent
+        source:"Alpenglow.png"
+        fillMode:Image.PreserveAspectCrop
+        asynchronous:true
     }
-    Rectangle { anchors.fill: parent; color: "#601020302a" }
-
-    // Clock, top-right.
+    Rectangle {anchors.fill:parent; color:"#39231335"}
+    Row {
+        anchors {top:parent.top; left:parent.left; margins:34}
+        visible:!root.compact; spacing:12
+        Rectangle {
+            width:46; height:46; radius:23; color:"#faf8ff"
+            Image {anchors.centerIn:parent; width:36; height:36; source:"logo.png"; sourceSize.width:82; fillMode:Image.PreserveAspectFit}
+        }
+        Text {anchors.verticalCenter:parent.verticalCenter; text:"Frost Linux"; color:"white"; font.pixelSize:24; font.bold:true}
+    }
     Column {
-        anchors.top: parent.top
-        anchors.right: parent.right
-        anchors.margins: 44
-        spacing: 2
-        property string clock: Qt.formatDateTime(new Date(), "hh:mm")
-        property string date:  Qt.formatDateTime(new Date(), "dddd, d MMMM")
-        Timer {
-            interval: 10000; repeat: true; running: true
-            onTriggered: { parent.clock = Qt.formatDateTime(new Date(), "hh:mm")
-                           parent.date  = Qt.formatDateTime(new Date(), "dddd, d MMMM") }
-        }
-        Text { text: parent.clock; color: "#eaf4ff"; font.pixelSize: 54; font.weight: Font.Thin; horizontalAlignment: Text.AlignRight; anchors.right: parent.right }
-        Text { text: parent.date;  color: "#a8c2e8"; font.pixelSize: 16; horizontalAlignment: Text.AlignRight; anchors.right: parent.right }
+        visible:!root.compact && root.width>850
+        anchors {top:parent.top; right:parent.right; margins:36}
+        Text {anchors.right:parent.right; text:Qt.formatTime(root.now,"hh:mm"); color:"white"; font.pixelSize:47; font.weight:Font.Medium}
+        Text {anchors.right:parent.right; text:Qt.formatDate(root.now,"dddd, d MMMM"); color:"white"; font.pixelSize:16}
     }
-
-    // Logo + wordmark, top-left.
-    Row {
-        anchors.top: parent.top
-        anchors.left: parent.left
-        anchors.margins: 44
-        spacing: 14
-        Image { source: "logo.png"; width: 44; height: 44; fillMode: Image.PreserveAspectFit }
-        Column {
-            Text { text: "Frost Linux"; color: "#eaf4ff"; font.pixelSize: 22; font.bold: true }
-            Text { text: "Sign in to continue"; color: "#88a5c4"; font.pixelSize: 13 }
-        }
+    // Read names through SDDM's exported roles. Always start the Frost session
+    // selector so a command-line environment choice survives the next login.
+    Controls.ComboBox {
+        id:users; visible:false; model:userModel; textRole:"name"
+        currentIndex:userModel.lastIndex>=0 ? userModel.lastIndex : 0
+        onCurrentIndexChanged:if(password) {password.clear();root.message=""}
     }
-
-    // Centred card.
-    Rectangle {
-        id: card
-        width: 440
-        height: 420
-        anchors.centerIn: parent
-        radius: 28
-        color: "#e62a3344"
-        border.color: "#30ffffff"
-        border.width: 1
-
-        ColumnLayout {
-            anchors.fill: parent
-            anchors.margins: 38
-            spacing: 18
-
-            // Avatar.
-            Rectangle {
-                Layout.alignment: Qt.AlignHCenter
-                width: 96; height: 96
-                radius: 48
-                color: "#1b2638"
-                border.color: "#30ffffff"
-                border.width: 1
-                Text {
-                    anchors.centerIn: parent
-                    text: root.userName.length ? root.userName.charAt(0).toUpperCase() : "?"
-                    color: "#bfe2ff"; font.pixelSize: 44; font.bold: true
-                }
-            }
-
-            // User picker (tap to cycle), falls back to typed login.
-            RowLayout {
-                Layout.alignment: Qt.AlignHCenter
-                spacing: 6
-                Rectangle {
-                    Layout.preferredWidth: 32; Layout.preferredHeight: 32
-                    radius: 16; color: prevHover.containsMouse ? "#20ffffff" : "transparent"
-                    Text { anchors.centerIn: parent; text: "\u2039"; color: "#cfe0f6"; font.pixelSize: 22 }
-                    MouseArea { id: prevHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: if (userModel.count > 0) root.selectedUser = (root.selectedUser - 1 + userModel.count) % userModel.count }
-                }
-                Text {
-                    text: root.userName || "unknown"
-                    color: "#eaf4ff"; font.pixelSize: 20; font.bold: true
-                    Layout.preferredWidth: 220
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideRight
-                }
-                Rectangle {
-                    Layout.preferredWidth: 32; Layout.preferredHeight: 32
-                    radius: 16; color: nextHover.containsMouse ? "#20ffffff" : "transparent"
-                    Text { anchors.centerIn: parent; text: "\u203A"; color: "#cfe0f6"; font.pixelSize: 22 }
-                    MouseArea { id: nextHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                        onClicked: if (userModel.count > 0) root.selectedUser = (root.selectedUser + 1) % userModel.count }
-                }
-            }
-
-            // Password field.
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 48
-                radius: 14
-                color: "#1b2638"
-                border.color: password.activeFocus ? "#6daedb" : "#30ffffff"
-                border.width: 1
-                TextField {
-                    id: password
-                    anchors.fill: parent
-                    anchors.leftMargin: 16; anchors.rightMargin: 16
-                    background: null
-                    placeholderText: "Password"
-                    echoMode: TextInput.Password
-                    color: "#eaf4ff"
-                    font.pixelSize: 15
-                    selectByMouse: true
-                    focus: true
-                    onAccepted: root.doLogin()
-                    cursorDelegate: Rectangle { color: "#eaf4ff"; width: 1 }
-                    Component.onCompleted: password.forceActiveFocus()
-                }
-            }
-
-            // Session picker (compact row).
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
-                Text { text: "Session"; color: "#88a5c4"; font.pixelSize: 13; Layout.preferredWidth: 70 }
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 34
-                    radius: 10; color: "#1b2638"; border.color: "#30ffffff"; border.width: 1
-                    ComboBox {
-                        anchors.fill: parent
-                        anchors.leftMargin: 10; anchors.rightMargin: 10
-                        background: null
-                        model: sessionModel
-                        textRole: "name"
-                        currentIndex: sessionModel.lastIndex >= 0 ? sessionModel.lastIndex : 0
-                        id: session
-                        font.pixelSize: 13
-                        contentItem: Text {
-                            text: session.displayText
-                            color: "#eaf4ff"; font.pixelSize: 13
-                            verticalAlignment: Text.AlignVCenter
-                        }
-                    }
-                }
-            }
-
-            // Sign-in button.
-            Rectangle {
-                Layout.alignment: Qt.AlignHCenter
-                Layout.preferredWidth: 180
-                Layout.preferredHeight: 44
-                radius: 22
-                color: signin.pressed ? "#0b4a84" : (signin.containsMouse ? "#1268ee" : "#0f5db0")
-                Text { anchors.centerIn: parent; text: "Sign in"; color: "#eaf4ff"; font.pixelSize: 15; font.bold: true }
-                MouseArea { id: signin; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: root.doLogin() }
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: root.message
-                color: "#ff9db1"; font.pixelSize: 12
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
-            }
-        }
+    Controls.ComboBox {
+        id:sessions; visible:false; model:sessionModel; textRole:"name"
+        currentIndex:sessionModel.lastIndex>=0 ? sessionModel.lastIndex : 0
     }
-
-    // Power / restart row, bottom-centre.
-    Row {
-        anchors.bottom: parent.bottom
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.margins: 44
-        spacing: 12
-
-        Repeater {
-            model: [
-                { label: "\u23FB  Power off", kind: "power",   enabled: sddm.canPowerOff },
-                { label: "\u21BB  Restart",   kind: "restart", enabled: sddm.canReboot   },
-                { label: "\u23FE  Suspend",   kind: "suspend", enabled: sddm.canSuspend  }
-            ]
-            delegate: Rectangle {
-                required property var modelData
-                width: 148; height: 38
-                radius: 19
-                color: hover.containsMouse ? "#2a3344" : "#1a2130"
-                border.color: "#30ffffff"; border.width: 1
-                opacity: modelData.enabled ? 1.0 : 0.4
-                Text { anchors.centerIn: parent; text: modelData.label; color: "#eaf4ff"; font.pixelSize: 13 }
-                MouseArea {
-                    id: hover; anchors.fill: parent; hoverEnabled: true
-                    cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                    onClicked: {
-                        if (!modelData.enabled) return
-                        if (modelData.kind === "power")   sddm.powerOff()
-                        if (modelData.kind === "restart") sddm.reboot()
-                        if (modelData.kind === "suspend") sddm.suspend()
-                    }
-                }
-            }
-        }
+    function login() {
+        const name = users.currentText || typed.text.trim()
+        if (!name || waiting) return
+        const session=sessions.find("Frost Desktop")
+        waiting=true
+        message="Signing in…"
+        sddm.login(name,password.text,session>=0 ? session : sessions.currentIndex)
     }
-
-    function doLogin() {
-        if (!root.userName.length) { root.message = "Pick a user first"; return }
-        sddm.login(root.userName, password.text, session.currentIndex)
-    }
-
     Connections {
-        target: sddm
-        function onLoginFailed() { root.message = "Wrong password"; password.text = ""; password.forceActiveFocus() }
-        function onLoginSucceeded() { root.message = "" }
+        target:sddm
+        function onLoginFailed() {
+            root.waiting=false
+            root.message="Sign-in failed. Check your password."
+            password.clear()
+            password.forceActiveFocus()
+        }
+        function onLoginSucceeded(){root.message="Welcome"}
+    }
+
+    component Action:Rectangle {
+        id:control
+        required property string label
+        property bool primary:false
+        signal clicked()
+        color:primary ? (hover.containsMouse?"#543384":"#6843b8") : (hover.containsMouse?"#5d4974":"#e4271e39")
+        width:115; height:42; radius:height/2
+        opacity:enabled ? 1 : .55
+        Text {
+            anchors.centerIn:parent; text:control.label; color:"white"
+            font {family:"Noto Sans"; pixelSize:control.primary?16:14; weight:Font.DemiBold}
+        }
+        MouseArea {
+            id:hover; anchors.fill:parent; hoverEnabled:true
+            cursorShape:Qt.PointingHandCursor
+            onClicked:control.clicked()
+        }
+    }
+    Rectangle {
+        id:card
+        anchors.centerIn:parent
+        anchors.verticalCenterOffset:root.compact ? -29 : 0
+        width:Math.min(390,root.width-32); height:root.compact?323:382
+        radius:40; color:"#f7faf6ff"; border.color:"#80ffffff"
+        Column {
+            anchors.centerIn:parent; width:parent.width-64
+            spacing:root.compact ? 11 : 16
+            Rectangle {
+                anchors.horizontalCenter:parent.horizontalCenter
+                width:root.compact?61:84; height:width; radius:width/2
+                color:"#e4d7ff"
+                Text {
+                    anchors.centerIn:parent; text:(users.currentText || typed.text || "F").charAt(0).toUpperCase()
+                    color:"#412d68"; font.bold:true; font.pixelSize:parent.width*.49
+                }
+            }
+            Item {
+                width:parent.width; height:40
+                Action {
+                    visible:users.count>1; width:40; height:40; label:"‹"; enabled:!root.waiting
+                    onClicked:users.currentIndex=(users.currentIndex-1+users.count)%users.count
+                }
+                Text {
+                    visible:!!users.currentText; text:users.currentText; textFormat:Text.PlainText
+                    anchors.centerIn:parent; width:parent.width-84; elide:Text.ElideRight
+                    font.pixelSize:22; font.weight:Font.DemiBold
+                    color:"#271e39"; horizontalAlignment:Text.AlignHCenter
+                }
+                Controls.TextField {
+                    id:typed; visible:!users.currentText; width:parent.width; height:40
+                    color:"#271e39"; enabled:!root.waiting
+                    placeholderText:"Username"; placeholderTextColor:"#786d87"
+                    background:Rectangle {radius:19; color:"#eee8f8"}
+                    leftPadding:17; onAccepted:password.forceActiveFocus()
+                }
+                Action {
+                    anchors.right:parent.right; visible:users.count>1; width:40; height:40; label:"›"; enabled:!root.waiting
+                    onClicked:users.currentIndex=(users.currentIndex+1)%users.count
+                }
+            }
+            Controls.TextField {
+                id:password
+                width:parent.width; height:52; leftPadding:20; rightPadding:16
+                font.pixelSize:16; placeholderText:"Password"; placeholderTextColor:"#786d87"
+                color:"#271e39"; echoMode:TextInput.Password; enabled:!root.waiting
+                focus:true; clip:true; selectionColor:"#6843b8"; selectedTextColor:"white"
+                background:Rectangle {
+                    radius:26; color:"#eee8f8"; border.width:2
+                    border.color:password.activeFocus ? "#6843b8" : "transparent"
+                }
+                onAccepted:root.login()
+                Component.onCompleted:forceActiveFocus()
+            }
+            Action {width:parent.width; height:51; label:"Sign in"; primary:true; enabled:!root.waiting; onClicked:root.login()}
+            Text {
+                width:parent.width; height:19; text:root.message
+                color:root.waiting?"#6843b8":"#9d2538"; horizontalAlignment:Text.AlignHCenter
+                font.pixelSize:13
+            }
+        }
+    }
+    Row {
+        anchors {bottom:parent.bottom; horizontalCenter:parent.horizontalCenter; bottomMargin:root.compact?15:36}
+        spacing:10
+        Action {label:"Suspend"; visible:sddm.canSuspend; onClicked:sddm.suspend()}
+        Action {label:"Restart"; visible:sddm.canReboot; onClicked:sddm.reboot()}
+        Action {label:"Power off"; visible:sddm.canPowerOff; onClicked:sddm.powerOff()}
     }
 }

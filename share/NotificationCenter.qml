@@ -11,6 +11,7 @@ import org.kde.layershell as Shell
 
 Window {
     id: nc
+    required property var theme
     visible: toasts.count > 0
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus
@@ -22,7 +23,7 @@ Window {
     Shell.Window.margins.right: 18
     Shell.Window.keyboardInteractivity: Shell.Window.KeyboardInteractivityNone
 
-    width: 410
+    width: Math.min(410,Screen.width-36)
     height: 320
 
     ListModel { id: toasts }
@@ -58,11 +59,11 @@ Window {
             model: toasts
             delegate: Rectangle {
                 required property var model
-                Layout.preferredWidth: 410
+                Layout.preferredWidth: nc.width
                 Layout.preferredHeight: body.implicitHeight + 46
-                radius: 18
-                color: "#e62a3344"
-                border.color: "#30ffffff"
+                radius: 26
+                color: nc.theme.surface
+                border.color: nc.theme.edge
                 border.width: 1
 
                 RowLayout {
@@ -72,7 +73,7 @@ Window {
 
                     Rectangle {
                         Layout.preferredWidth: 42; Layout.preferredHeight: 42
-                        radius: 21; color: "#20ffffff"
+                        radius: 21; color: nc.theme.accent
                         Kirigami.Icon {
                             anchors.centerIn: parent
                             width: 26; height: 26
@@ -86,11 +87,11 @@ Window {
                         RowLayout {
                             Layout.fillWidth: true
                             Text { Layout.fillWidth: true; text: model.title || ""
-                                   color: "#eaf4ff"; font.pixelSize: 14; font.bold: true; elide: Text.ElideRight }
-                            Text { text: model.ts || ""; color: "#9fb5d6"; font.pixelSize: 12 }
+                                   textFormat:Text.PlainText; color: nc.theme.ink; font.pixelSize: 14; font.bold: true; elide: Text.ElideRight }
+                            Text { text: model.ts || ""; color: nc.theme.sub; font.pixelSize: 12 }
                         }
                         Text { id: body; Layout.fillWidth: true; text: model.body || ""
-                               color: "#cfe0f6"; font.pixelSize: 13; wrapMode: Text.WordWrap }
+                               textFormat:Text.PlainText; color: nc.theme.sub; font.pixelSize: 13; wrapMode: Text.WordWrap }
                     }
                 }
             }
