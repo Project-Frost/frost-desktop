@@ -47,3 +47,12 @@ for asset in hyprland.lua hyprlock.conf foot.ini frost_hypr.py Dock.qml Panel.qm
     test -s "$tmp/root/usr/share/frost-desktop/$asset"
 done
 grep -q '^DesktopNames=Hyprland' "$tmp/root/usr/share/wayland-sessions/00-frost.desktop"
+config="$tmp/root/usr/share/frost-desktop/hyprland.lua"
+test -x "$tmp/root/usr/bin/frost-serpantinum"
+grep -Fxq 'run("SUPER + Q", "kitty")' "$config"
+grep -Fxq 'hl.bind("SUPER + C", d.window.close())' "$config"
+grep -Fxq 'run("SUPER + E", "frost-app files")' "$config"
+grep -Fxq 'run("SUPER + R", "frost-action apps")' "$config"
+test "$(grep -Fc '"SUPER + SHIFT + S"' "$config")" = 1
+grep -Fq 'workspace = "special:magic"' "$config"
+if grep -Ei 'konsole|dolphin|krunner|systemsettings' "$config"; then exit 1; fi

@@ -144,6 +144,9 @@ class Desktop:
         self.workspace = 1
         self.request = {}
         self.bridge = None
+        self.shell = None
+        self.shell_stopping = False
+        self.use_serpantinum = False
         self.guests = {}
         self.plasma = None
         self.plasma_ready = False
@@ -190,6 +193,7 @@ class Desktop:
             self.plasma_ready = False
         selected = self.guests.get(name, {}).get("id", "")
         self.active = name
+        self.update_shell()
         self.send(id=selected, full=True, hide=[g["id"] for n,g in self.guests.items()
                                                if n != name and g["id"]])
         if remember:
@@ -246,7 +250,34 @@ class Desktop:
                                     start_new_session=True, env=env)
             self.guests[name] = dict(proc=proc, id="")
 
+    def update_shell(self):
+        if not self.use_serpantinum:
+            return
+        if self.shell and self.shell.poll() is not None:
+            self.shell = None
+            if not self.shell_stopping:
+                self.use_serpantinum = False
+            self.shell_stopping = False
+        if self.shell and self.active != "frost" and not self.shell_stopping:
+            self.shell_stopping = True
+            self.shell.terminate()
+            GLib.timeout_add_seconds(8, self.reap_shell, self.shell)
+        elif self.use_serpantinum and self.active == "frost" and self.shell is None:
+            try:
+                self.shell = subprocess.Popen(["frost-serpantinum"])
+            except OSError:
+                self.use_serpantinum = False
+        if not self.use_serpantinum:
+            (RUN/"serpantinum").unlink(missing_ok=True)
+            print("Serpantinum stopped. Using the classic Frost shell.", file=sys.stderr, flush=True)
+
+    def reap_shell(self, process):
+        if self.shell is process and self.shell_stopping and process.poll() is None:
+            process.kill()
+        return False
+
     def check(self):
+        self.update_shell()
         if self.plasma is not None and self.plasma.poll() is not None:
             self.plasma = None
             self.plasma_ready = False
@@ -289,6 +320,12 @@ class Desktop:
             return
         if method == "Ready":
             os.environ["WAYLAND_DISPLAY"], os.environ["DISPLAY"] = args
+            self.use_serpantinum = bool(HYPR and read(CONFIG/"shell") != "classic"
+                                        and shutil.which("quickshell") and shutil.which("serpantinumd"))
+            if self.use_serpantinum:
+                (RUN/"serpantinum").touch()
+            else:
+                (RUN/"serpantinum").unlink(missing_ok=True)
             if HYPR and not self.bridge:
                 self.bridge = Hyprland(self)
             self.monitor = Gio.AppInfoMonitor.get()
@@ -297,6 +334,7 @@ class Desktop:
             name = read(SESSION)
             if name in COMMANDS:
                 self.switch(name)
+            self.update_shell()
         elif method == "Windows" and not HYPR:
             self.updated(json.loads(args[0]))
         elif method == "Workspace" and self.bridge:
@@ -314,8 +352,14 @@ class Desktop:
             elif args[0] in ("launcher","apps","controls","overview"):
                 if self.active == "frost":
                     menu = "apps" if args[0]=="launcher" else args[0]
-                    self.request = dict(menu=menu, time=int(time.time()*1000))
-                    self.publish()
+                    if self.shell:
+                        if menu == "overview":
+                            subprocess.Popen(["frost-action","windows"])
+                        else:
+                            subprocess.Popen(["serpantinum","msg","toggle","system" if menu=="controls" else "launcher"])
+                    else:
+                        self.request = dict(menu=menu, time=int(time.time()*1000))
+                        self.publish()
                 elif self.active == "hyprland":
                     subprocess.Popen(["fuzzel"])
         inv.return_value(None)
@@ -334,6 +378,8 @@ if __name__ == "__main__":
     try:
         loop.run()
     finally:
+        if desktop.shell and desktop.shell.poll() is None:
+            desktop.shell.terminate()
         for guest in desktop.guests.values():
             if guest["proc"].poll() is None:
                 try:

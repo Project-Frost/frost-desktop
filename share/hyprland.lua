@@ -49,7 +49,7 @@ for _, spec in ipairs({
     hl.animation({ leaf = spec[1], speed = spec[2], enabled = true, bezier = "frost", style = spec[3] })
 end
 hl.window_rule({
-    name = "frost-utilities", match = { class = "^(frost-calc|frost-notes|org.kde.kcalc)$" },
+    name = "frost-utilities", match = { class = "^(frost-calc|frost-notes)$" },
     float = true, center = true,
 })
 hl.window_rule({
@@ -72,8 +72,14 @@ run("SUPER + N", "frost-app notes")
 run("SUPER + G", "frost-game")
 run("SUPER + L", "frost-action lock")
 run("Print", "frost-action screenshot")
-run("SUPER + SHIFT + S", "frost-action region")
-hl.bind("SUPER + Q", d.window.close())
+run("SHIFT + Print", "frost-action region")
+run("SUPER + Q", "kitty")
+hl.bind("SUPER + C", d.window.close())
+run("SUPER + M", "command -v hyprshutdown >/dev/null 2>&1 && hyprshutdown || hyprctl dispatch 'hl.dsp.exit()'")
+run("SUPER + R", "frost-action apps")
+hl.bind("SUPER + P", d.window.pseudo())
+hl.bind("SUPER + S", d.workspace.toggle_special("magic"))
+hl.bind("SUPER + SHIFT + S", d.window.move({ workspace = "special:magic" }))
 hl.bind("ALT + F4", d.window.close())
 hl.bind("ALT + Tab", d.window.cycle_next())
 hl.bind("SUPER + F", d.window.fullscreen({ action = "toggle", mode = "fullscreen" }))
@@ -88,7 +94,7 @@ end
 for n = 1, 10 do
     local key = tostring(n % 10)
     hl.bind("SUPER + " .. key, d.focus({ workspace = n }))
-    hl.bind("SUPER + SHIFT + " .. key, d.window.move({ workspace = n, follow = false }))
+    hl.bind("SUPER + SHIFT + " .. key, d.window.move({ workspace = n }))
 end
 hl.bind("SUPER + mouse_down", d.focus({ workspace = "e+1" }))
 hl.bind("SUPER + mouse_up", d.focus({ workspace = "e-1" }))
@@ -97,17 +103,17 @@ hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 local hardware = {
     XF86AudioRaiseVolume = "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+",
     XF86AudioLowerVolume = "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-",
-    XF86MonBrightnessUp = "brightnessctl -q set 5%+",
-    XF86MonBrightnessDown = "brightnessctl -q -n 2 set 5%-",
+    XF86MonBrightnessUp = "brightnessctl -e4 -n2 set 5%+",
+    XF86MonBrightnessDown = "brightnessctl -e4 -n2 set 5%-",
+    XF86AudioMute = "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    XF86AudioMicMute = "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle",
 }
 for key, command in pairs(hardware) do
     hl.bind(key, d.exec_cmd(command), { repeating = true, locked = true })
 end
-run("XF86AudioMute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
-run("XF86AudioMicMute", "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")
-run("XF86AudioPlay", "playerctl play-pause")
-run("XF86AudioPrev", "playerctl previous")
-run("XF86AudioNext", "playerctl next")
+for key, action in pairs({Play="play-pause", Pause="play-pause", Prev="previous", Next="next"}) do
+    hl.bind("XF86Audio" .. key, d.exec_cmd("playerctl " .. action), { locked = true })
+end
 
 hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/bin/frost-shell")

@@ -18,6 +18,32 @@ class Sessions(unittest.TestCase):
             self.host = self.mod["Desktop"]()
         self.pref = self.mod["SESSION"]
 
+    @patch("gi.repository.GLib.timeout_add_seconds")
+    @patch("subprocess.Popen")
+    def test_shell_switch_and_crash(self, start, timer):
+        marker = self.mod["RUN"] / "serpantinum"
+        marker.touch()
+        self.host.use_serpantinum = True
+        first, second = Mock(), Mock()
+        first.poll.return_value = second.poll.return_value = None
+        start.side_effect = [first, second]
+        self.host.update_shell()
+        self.host.active = "hyprland"
+        self.host.update_shell()
+        first.terminate.assert_called_once()
+        first.wait.assert_not_called()
+        self.host.active = "frost"
+        self.host.update_shell()
+        start.assert_called_once_with(["frost-serpantinum"])
+        first.poll.return_value = 0
+        self.host.update_shell()
+        self.assertIs(self.host.shell, second)
+        self.assertTrue(marker.exists())
+        second.poll.return_value = 1
+        self.host.update_shell()
+        self.assertFalse(marker.exists())
+        self.assertFalse(self.host.use_serpantinum)
+
     def test_return_preserves_window(self):
         proc = Mock()
         self.host.guests["niri"] = {"id":"editor", "proc":proc}

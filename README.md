@@ -1,12 +1,20 @@
 # Frost Desktop
 
 Frost is a Wayland desktop for Hyprland. The default login starts
-`start-hyprland` with Frost's Lua configuration. One Qt Quick process draws
-the wallpaper, workspace strip, dock, apps menu, quick settings, calendar
-and notifications. The window list follows Hyprland's event socket. The
-Frost greeter starts the user's saved desktop.
+`start-hyprland` with Frost's Lua configuration and
+[Serpantinum](https://github.com/ilyamiro/serpantinum) (AGPL-3.0) on
+Quickshell. Frost Linux ships the shell and its helpers. The first launch
+sets Alpenglow and pins Files, Music, Notes, Game Mode and Kitty.
+Personal settings live in `~/.config/serpantinum/settings.json`.
 
-## Getting around
+Press Super + Space to search apps and Super + A for system controls.
+Use `frost-notify "Title" "Message"` for notifications.
+If the shell process exits unexpectedly or the dependencies are missing,
+Frost uses its classic shell. To select it at the next login, run
+`mkdir -p ~/.config/frost && echo classic > ~/.config/frost/shell`.
+Use `echo serpantinum > ~/.config/frost/shell` to restore the default.
+
+## Classic shell controls
 
 - Click the snowflake for applications. Type to filter, press Tab to change
   category, use arrow keys to select an app and press Enter to launch it.
@@ -36,9 +44,11 @@ Frost greeter starts the user's saved desktop.
 | Super + arrow / Super + Shift + arrow | Focus / move a tile |
 | Super + left or right drag | Move or resize a window |
 | Super + V / F / J | Toggle floating / fullscreen / split orientation |
-| Super + Q or Alt + F4 | Close the focused window |
+| Super + Q / C / M | Open Kitty / close the focused window / exit Hyprland |
+| Super + R / P | Open the app launcher / toggle pseudotiling |
+| Super + S / Super + Shift + S | Toggle the special workspace / send a window there |
 | Super + L | Lock an installed session with hyprlock |
-| Print / Super + Shift + S | Capture the display / a selection |
+| Print / Shift + Print | Capture the display / a selection |
 
 Screenshots are saved in Pictures/Screenshots and copied to the clipboard.
 Frost uses rounded tiles with a two-color border and a three-finger horizontal

@@ -1,0 +1,36 @@
+#!/bin/bash
+set -eo pipefail
+export SERPANTINUM_DIR=/usr/share/serpantinum/src
+source "$SERPANTINUM_DIR/scripts/caching.sh"
+mkdir -p "$(dirname "$QS_SETTINGS")" "$QS_CACHE_DIR/wallpaper"
+if [[ ! -e $QS_SETTINGS ]]; then
+    temp=$(mktemp "$QS_SETTINGS.XXXXXX")
+    trap 'rm -f -- "$temp"' EXIT
+    jq --arg live "$([[ -d /run/frost/sfs ]] && echo yes || echo no)" '
+        .general.autoUpdate=false | .general.performance=false |
+        .display.monitors={} | .theme.fontFamily="Noto Sans" |
+        .theme.borderRadius=18 | .bar.time.format="HH:mm" |
+        .dock.floating=true | .dock.showRunningApps=true |
+        .dock.apps=[["Files","files"],["Music","music"],["Notes","notes"],["Game Mode","game"]]
+            | .dock.apps |= map({name:.[0],desktop_id:("frost-"+.[1]),icon:("/usr/share/frost-desktop/icons/"+.[1]+".svg")}) |
+        .dock.apps += [{name:"Kitty",desktop_id:"kitty",icon:"kitty"}] |
+        if $live=="yes" then .idle.enabled=false else . end
+    ' /usr/share/serpantinum/config/serpantinum/settings.json >"$temp"
+    mv -n "$temp" "$QS_SETTINGS"
+    rm -f "$temp"
+    trap - EXIT
+fi
+# Seed a wallpaper per output only once. Never reset a user's theme.
+if [[ ! -e $QS_STATE_DIR/frost-initialized ]]; then
+    for output in $(hyprctl monitors -j | jq -r '.[].name'); do
+        [[ $output =~ ^[[:alnum:]_.-]+$ ]] || continue
+        file=$QS_CACHE_DIR/wallpaper/current_$output
+        [[ -e $file ]] || echo /usr/share/frost-desktop/Alpenglow.png >"$file"
+    done
+    touch "$QS_STATE_DIR/first-launch-checked" "$QS_STATE_DIR/first_launch.done"
+    if [[ ! -e $QS_STATE_DIR/whats_new.seen ]]; then
+        cat "$SERPANTINUM_DIR/version.txt" >"$QS_STATE_DIR/whats_new.seen"
+    fi
+    touch "$QS_STATE_DIR/frost-initialized"
+fi
+exec serpantinumd start

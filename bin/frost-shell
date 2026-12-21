@@ -14,8 +14,10 @@ if [[ ${FROST_COMPOSITOR:-} == hyprland ]]; then
     trap 'kill "$broker" 2>/dev/null || true' EXIT
     gdbus wait --session --timeout 8 org.frost.Desktop
 fi
-/usr/lib/polkit-kde-authentication-agent-1 &
 gdbus call --session --dest org.frost.Desktop --object-path /Desktop --method org.frost.Desktop.Ready "$WAYLAND_DISPLAY" "${DISPLAY:-}"
+if [[ ! -e $XDG_RUNTIME_DIR/frost/serpantinum ]]; then
+    /usr/lib/polkit-kde-authentication-agent-1 &
+fi
 touch "$XDG_RUNTIME_DIR/frost/ready"
 # Only the trusted shell can read its runtime files. Never execute arbitrary log text.
 while IFS= read -r line; do
@@ -29,10 +31,10 @@ while IFS= read -r line; do
             fi ;;
         "qml: launch:poweroff") loginctl poweroff & ;;
         "qml: launch:game") frost-game </dev/null & ;;
-        "qml: launch:settings") systemsettings </dev/null & ;;
+        "qml: launch:settings") frost-action controls </dev/null & ;;
         "qml: launch:terminal") frost-action terminal </dev/null & ;;
-        "qml: launch:launcher") krunner </dev/null & ;;
-        "qml: launch:network") systemsettings kcm_networkmanagement </dev/null & ;;
+        "qml: launch:launcher") fuzzel </dev/null & ;;
+        "qml: launch:network") foot nmtui </dev/null & ;;
         "qml: launch:mute") wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle & ;;
         "qml: volume:"*)
             level=${line##*:}
@@ -55,6 +57,10 @@ done < <(
     # Qt may close the last layer surface while KWin has no active outputs.
     # Preserve the compositor and application windows across console changes.
     while [[ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]]; do
+        if [[ -e $XDG_RUNTIME_DIR/frost/serpantinum ]]; then
+            sleep 1
+            continue
+        fi
         QML_XHR_ALLOW_FILE_READ=1 qml6 "$assets/Dock.qml" 2>&1 || true
         sleep 1
         while [[ -n ${XDG_SESSION_ID:-} && $(loginctl show-session "$XDG_SESSION_ID" -p Active --value 2>/dev/null) == no ]]; do

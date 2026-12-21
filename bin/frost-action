@@ -4,6 +4,14 @@ set -euo pipefail
 assets=/usr/share/frost-desktop
 case ${1:-} in
     terminal) exec foot --config="$assets/foot.ini" ;;
+    windows)
+        tasks=$(jq -c '.windows' "$XDG_RUNTIME_DIR/frost/tasks.json")
+        index=$(jq -r '.[] | "[\(.workspace)]  \(.title | gsub("[\\r\\n]";" "))"' <<<"$tasks" |
+                fuzzel --dmenu --index --prompt="Windows  ") || exit 0
+        [[ $index =~ ^[0-9]+$ ]] || exit 1
+        id=$(jq -er --argjson i "$index" '.[$i] | select(.active == false) | .id' <<<"$tasks") || exit 0
+        exec gdbus call --session --dest org.frost.Desktop --object-path /Desktop \
+            --method org.frost.Desktop.Activate "$id" ;;
     apps|controls|overview)
         exec gdbus call --session --dest org.frost.Desktop --object-path /Desktop \
             --method org.frost.Desktop.Launch "$1" ;;
