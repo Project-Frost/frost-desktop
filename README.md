@@ -7,6 +7,11 @@ Quickshell. Frost Linux ships the shell and its helpers. The first launch
 sets Alpenglow and pins Files, Music, Notes, Game Mode and Kitty.
 Personal settings live in `~/.config/serpantinum/settings.json`.
 
+The first Serpantinum session opens a three-page Frost tour. Press Esc or
+click Skip on any page to dismiss it. Run `frost-welcome` to see it again.
+Use `serpantinum settings` to adjust the bar, dock and wallpaper. New
+profiles get a dark floating bar with a centered clock and a compact dock.
+
 Press Super + Space to search apps and Super + A for system controls.
 Use `frost-notify "Title" "Message"` for notifications.
 If the shell process exits unexpectedly or the dependencies are missing,

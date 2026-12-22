@@ -9,8 +9,12 @@ if [[ ! -e $QS_SETTINGS ]]; then
     jq --arg live "$([[ -d /run/frost/sfs ]] && echo yes || echo no)" '
         .general.autoUpdate=false | .general.performance=false |
         .display.monitors={} | .theme.fontFamily="Noto Sans" |
-        .theme.borderRadius=18 | .bar.time.format="HH:mm" |
+        .theme.borderRadius=18 | .theme.mode="dark" |
+        .bar.time.format="HH:mm" | .bar.style="solid" |
+        .bar.width=96 | .bar.height=42 | .bar.opacity=96 |
+        .bar.modules.center=[["timedate","info"]] |
         .dock.floating=true | .dock.showRunningApps=true |
+        .dock.elementSize=46 | .dock.hoverScale=112 | .dock.iconsOnly=true |
         .dock.apps=[["Files","files"],["Music","music"],["Notes","notes"],["Game Mode","game"]]
             | .dock.apps |= map({name:.[0],desktop_id:("frost-"+.[1]),icon:("/usr/share/frost-desktop/icons/"+.[1]+".svg")}) |
         .dock.apps += [{name:"Kitty",desktop_id:"kitty",icon:"kitty"}] |
@@ -32,5 +36,22 @@ if [[ ! -e $QS_STATE_DIR/frost-initialized ]]; then
         cat "$SERPANTINUM_DIR/version.txt" >"$QS_STATE_DIR/whats_new.seen"
     fi
     touch "$QS_STATE_DIR/frost-initialized"
+fi
+if [[ ! -e $QS_STATE_DIR/frost-tour-v1.done ]]; then
+    (
+        exec 8>"$XDG_RUNTIME_DIR/frost/tour.lock"
+        flock -n 8 || exit 0
+        # Wait for the shell without delaying the desktop or blocking input.
+        for attempt in {1..60}; do
+            sleep 0.5
+            kill -0 "$$" 2>/dev/null || exit 0
+            if pgrep -u "$UID" -f 'quickshell .*serpantinum/src/quickshell/Shell.qml' >/dev/null; then
+                sleep 2
+                kill -0 "$$" 2>/dev/null || exit 0
+                frost-welcome && touch "$QS_STATE_DIR/frost-tour-v1.done"
+                exit 0
+            fi
+        done
+    ) &
 fi
 exec serpantinumd start

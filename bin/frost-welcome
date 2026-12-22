@@ -1,0 +1,2 @@
+#!/bin/bash
+exec qml6 /usr/share/frost-desktop/Welcome.qml

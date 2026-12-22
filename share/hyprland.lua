@@ -53,6 +53,10 @@ hl.window_rule({
     float = true, center = true,
 })
 hl.window_rule({
+    name = "frost-welcome", match = { title = "^Serpantinum on Frost$" },
+    float = true, center = true,
+})
+hl.window_rule({
     name = "frost-game", match = { class = "^frost-game$" }, fullscreen = true,
 })
 if not software then

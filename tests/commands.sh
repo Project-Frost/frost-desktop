@@ -49,6 +49,8 @@ done
 grep -q '^DesktopNames=Hyprland' "$tmp/root/usr/share/wayland-sessions/00-frost.desktop"
 config="$tmp/root/usr/share/frost-desktop/hyprland.lua"
 test -x "$tmp/root/usr/bin/frost-serpantinum"
+test -x "$tmp/root/usr/bin/frost-welcome"
+test -s "$tmp/root/usr/share/frost-desktop/Welcome.qml"
 grep -Fxq 'run("SUPER + Q", "kitty")' "$config"
 grep -Fxq 'hl.bind("SUPER + C", d.window.close())' "$config"
 grep -Fxq 'run("SUPER + E", "frost-app files")' "$config"
