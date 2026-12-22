@@ -49,6 +49,27 @@ done
 grep -q '^DesktopNames=Hyprland' "$tmp/root/usr/share/wayland-sessions/00-frost.desktop"
 config="$tmp/root/usr/share/frost-desktop/hyprland.lua"
 test -x "$tmp/root/usr/bin/frost-serpantinum"
+test -s "$tmp/root/usr/share/frost-desktop/darkshadows.lua"
+test -x "$tmp/root/usr/share/frost-desktop/serpantinum.sh"
+# Switching shells with sudo stubbed: the old shell goes only after the new one works.
+if (( EUID != 0 )); then
+    printf '#!/bin/sh\necho "$*" >>"%s/calls"\nexit "$(cat "%s/result")"\n' "$tmp" "$tmp" >"$tmp/sudo"
+    export HOME=$tmp/home
+    mkdir -p "$HOME"
+    test "$(bash bin/frost-changeshell)" = serpantinum
+    ! bash bin/frost-changeshell unknown
+    echo 1 >"$tmp/result"
+    ! bash bin/frost-changeshell darkshadows
+    ! grep -q 'remove serpantinum' "$tmp/calls"
+    test "$(bash bin/frost-changeshell)" = serpantinum
+    echo 0 >"$tmp/result"
+    mkdir -p "$HOME"/.config/{hypr,quickshell/rice-desktop} "$HOME/.local/bin"
+    touch "$HOME/.config/hypr/hyprland.lua" "$HOME/.config/quickshell/rice-desktop/shell.qml" "$HOME/.local/bin/rice-desktop"
+    chmod +x "$HOME/.local/bin/rice-desktop"
+    bash bin/frost-changeshell darkshadows
+    test "$(tail -1 "$tmp/calls")" = '/usr/bin/frost-shell-files remove serpantinum'
+    test "$(bash bin/frost-changeshell)" = darkshadows
+fi
 test -x "$tmp/root/usr/bin/frost-welcome"
 test -s "$tmp/root/usr/share/frost-desktop/Welcome.qml"
 grep -Fxq 'run("SUPER + Q", "kitty")' "$config"

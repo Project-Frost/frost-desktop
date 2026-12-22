@@ -3,9 +3,10 @@ set -euo pipefail
 dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
 case "${1:-}" in
     change) target=${2:-};;
+    changeshell) exec /usr/bin/frost-changeshell "${@:2}";;
     setdefault) target=frost;;
     status) if [[ -f $dir/session ]]; then cat "$dir/session"; else echo frost; fi; exit;;
-    *) echo "Usage: frost-env change {frost|kde|plasma|gnome|niri|hyprland} | setdefault | status"; exit 2;;
+    *) echo "Usage: frost-env change {frost|kde|plasma|gnome|niri|hyprland} | changeshell [darkshadows|serpantinum|classic] | setdefault | status"; exit 2;;
 esac
 case "$target" in
     kde|plasma|kde-plasma) target=kde; binary=plasmashell; packages=(plasma-desktop);;

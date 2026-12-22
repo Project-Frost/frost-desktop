@@ -19,6 +19,26 @@ Frost uses its classic shell. To select it at the next login, run
 `mkdir -p ~/.config/frost && echo classic > ~/.config/frost/shell`.
 Use `echo serpantinum > ~/.config/frost/shell` to restore the default.
 
+## Changing the shell
+
+```sh
+frost-env changeshell darkshadows   # DarkShadow Shell
+frost-env changeshell serpantinum   # the default
+frost-env changeshell classic       # Frost's own panels
+frost-env changeshell               # show the current one
+```
+
+The command needs internet and your password. It installs the new shell,
+removes the old one and asks you to log out. If the installation fails,
+the old shell stays. Packages stay installed.
+
+[DarkShadow Shell](https://github.com/shadowww-dev/DarkShadowShell) (MIT)
+lives in the home folder and brings its own Hyprland config and shortcuts.
+Super + U opens its settings. Files it replaces come back when you switch
+away. What it added is moved to `~/darkshadows-shell-removed-<time>`.
+Serpantinum is removed for every user of the computer. A user without a
+shell gets the classic panels.
+
 ## Classic shell controls
 
 - Click the snowflake for applications. Type to filter, press Tab to change

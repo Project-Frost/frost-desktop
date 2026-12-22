@@ -54,15 +54,21 @@ rm -f -- "$run/ready"
 if [[ $(cat "$dir/session" 2>/dev/null || true) != kde ]] && ! grep -qw nomodeset /proc/cmdline && compgen -G '/dev/dri/card*' >/dev/null; then
     export FROST_COMPOSITOR=hyprland
     kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled false
+    config=/usr/share/frost-desktop/hyprland.lua
+    if [[ $(cat "$dir/shell" 2>/dev/null) == darkshadows && $(cat "$dir/session" 2>/dev/null) != hyprland &&
+          -f $HOME/.config/hypr/hyprland.lua && -f $HOME/.config/quickshell/rice-desktop/shell.qml ]]; then
+        export FROST_SHELL=darkshadows PATH="$PATH:$HOME/.local/bin"
+        config=/usr/share/frost-desktop/darkshadows.lua
+    fi
     result=0
-    start-hyprland -- --config /usr/share/frost-desktop/hyprland.lua >"$dir/hyprland.log" 2>&1 || result=$?
+    start-hyprland -- --config "$config" >"$dir/hyprland.log" 2>&1 || result=$?
     # A normal logout must not open another session.
     if [[ -e "$run/ready" ]]; then exit "$result"; fi
     printf 'Hyprland failed before the shell started. See %s/hyprland.log\n' "$dir" >&2
 fi
 # Recovery path for the safe graphics boot option or failed DRM initialization.
 export FROST_COMPOSITOR=kwin XDG_CURRENT_DESKTOP=KDE
-unset HYPRLAND_INSTANCE_SIGNATURE
+unset HYPRLAND_INSTANCE_SIGNATURE FROST_SHELL
 kwriteconfig6 --file kwinrc --group Plugins --key frosttasksEnabled true
 frost-statusd >"$dir/desktop.log" 2>&1 &
 broker=$!

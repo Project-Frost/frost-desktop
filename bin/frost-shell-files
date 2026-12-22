@@ -1,0 +1,44 @@
+#!/bin/bash
+# The system files and packages of a desktop shell. Runs as root for frost-changeshell.
+set -euo pipefail
+(( EUID == 0 )) || { echo 'Run frost-env changeshell instead.' >&2; exit 1; }
+
+serpantinum=(
+    /usr/share/serpantinum
+    /usr/bin/serpantinum{,d,-core,-audio,-gamma}
+    /usr/share/dbus-1/services/org.serpantinum.{Core,Gamma}.service
+    /usr/share/licenses/serpantinum{,-core,-audio,-gamma}
+    /etc/pam.d/serpantinum
+)
+darkshadows=(
+    hyprland hyprlock hypridle hyprsunset hyprpolkitagent xdg-desktop-portal-hyprland xdg-desktop-portal-gtk
+    quickshell qt5-wayland qt6-wayland qt6-multimedia swaync awww cava matugen kitty fish fastfetch nautilus
+    wf-recorder grim slurp wl-clipboard cliphist wtype libnotify xdg-user-dirs jq curl git python playerctl
+    brightnessctl pamixer imagemagick ffmpeg zenity btop pavucontrol upower
+    pipewire pipewire-pulse pipewire-audio wireplumber
+    bluez bluez-utils bluez-dinit power-profiles-daemon power-profiles-daemon-dinit
+    ttf-jetbrains-mono-nerd ttf-nerd-fonts-symbols noto-fonts noto-fonts-emoji inter-font
+    papirus-icon-theme gnome-themes-extra adw-gtk-theme adwaita-cursors
+)
+
+case "${1:-} ${2:-}" in
+    'add darkshadows')
+        # A new kernel is not needed for a shell. "--ask 4" accepts replacing a
+        # package that conflicts, as when a library moves between Arch and Artix.
+        packager -Syu --needed --noconfirm --ask 4 --ignore linux "${darkshadows[@]}"
+        for service in bluetoothd power-profiles-daemon; do
+            [[ -f /etc/dinit.d/$service ]] || continue
+            ln -sfn "../$service" "/etc/dinit.d/boot.d/$service"
+        done ;;
+    'add serpantinum')
+        for path in "${serpantinum[@]}"; do
+            [[ -e $path ]] && continue
+            cache=$(mktemp -d /var/tmp/frost-shell.XXXXXX)
+            trap 'rm -rf -- "$cache"' EXIT
+            echo 'Downloading Serpantinum…'
+            bash /usr/share/frost-desktop/serpantinum.sh / "$cache"
+            break
+        done ;;
+    'remove serpantinum') rm -rf -- "${serpantinum[@]}" ;;
+    *) exit 2 ;;
+esac

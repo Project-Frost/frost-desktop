@@ -17,6 +17,7 @@ CONFIG = Path(os.getenv("XDG_CONFIG_HOME", Path.home()/".config")) / "frost"
 CONFIG.mkdir(parents=True, exist_ok=True)
 SESSION = CONFIG / "session"
 HYPR = os.environ.get("FROST_COMPOSITOR") == "hyprland"
+DARKSHADOWS = HYPR and os.environ.get("FROST_SHELL") == "darkshadows"
 if HYPR:
     sys.path.insert(0,"/usr/share/frost-desktop")
     from frost_hypr import Hyprland
@@ -147,6 +148,7 @@ class Desktop:
         self.shell = None
         self.shell_stopping = False
         self.use_serpantinum = False
+        self.shell_hidden = False
         self.guests = {}
         self.plasma = None
         self.plasma_ready = False
@@ -193,6 +195,9 @@ class Desktop:
             self.plasma_ready = False
         selected = self.guests.get(name, {}).get("id", "")
         self.active = name
+        if DARKSHADOWS and self.shell_hidden != (name != "frost"):
+            self.shell_hidden = not self.shell_hidden
+            self.rice("rice-desktop", "stop" if self.shell_hidden else "start")
         self.update_shell()
         self.send(id=selected, full=True, hide=[g["id"] for n,g in self.guests.items()
                                                if n != name and g["id"]])
@@ -249,6 +254,12 @@ class Desktop:
             proc = subprocess.Popen(["dbus-run-session", "--", *command],
                                     start_new_session=True, env=env)
             self.guests[name] = dict(proc=proc, id="")
+
+    def rice(self, name, *args):
+        try:
+            subprocess.Popen([Path.home()/".local/bin"/name, *args])
+        except OSError as error:
+            print(error, file=sys.stderr, flush=True)
 
     def update_shell(self):
         if not self.use_serpantinum:
@@ -320,9 +331,10 @@ class Desktop:
             return
         if method == "Ready":
             os.environ["WAYLAND_DISPLAY"], os.environ["DISPLAY"] = args
-            self.use_serpantinum = bool(HYPR and read(CONFIG/"shell") != "classic"
+            self.use_serpantinum = bool(HYPR and not DARKSHADOWS and read(CONFIG/"shell") != "classic"
                                         and shutil.which("quickshell") and shutil.which("serpantinumd"))
-            if self.use_serpantinum:
+            # The marker keeps the classic panels away while another shell runs.
+            if self.use_serpantinum or DARKSHADOWS:
                 (RUN/"serpantinum").touch()
             else:
                 (RUN/"serpantinum").unlink(missing_ok=True)
@@ -352,7 +364,9 @@ class Desktop:
             elif args[0] in ("launcher","apps","controls","overview"):
                 if self.active == "frost":
                     menu = "apps" if args[0]=="launcher" else args[0]
-                    if self.shell:
+                    if DARKSHADOWS and menu != "overview":
+                        self.rice(*(["rice-launch"] if menu == "apps" else ["rice-dashboard","open","control"]))
+                    elif self.shell or DARKSHADOWS:
                         if menu == "overview":
                             subprocess.Popen(["frost-action","windows"])
                         else:

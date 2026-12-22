@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 install -d "$root"/{usr/bin,usr/share/{applications,wayland-sessions,frost-desktop,sddm/themes/frost},etc/{xdg/autostart,sddm.conf.d}}
 install -m755 bin/* "$root/usr/bin/"
 install -Dm644 share/kitty.conf "$root/etc/xdg/kitty/kitty.conf"
-install -m644 share/hyprland.lua share/foot.ini share/hyprlock.conf share/frost_hypr.py "$root/usr/share/frost-desktop/"
+install -m755 share/serpantinum.sh "$root/usr/share/frost-desktop/"
+install -m644 share/hyprland.lua share/darkshadows.lua share/foot.ini share/hyprlock.conf share/frost_hypr.py "$root/usr/share/frost-desktop/"
 install -m644 share/*.qml share/*.css share/*.js share/*.png share/*.svg \
     "$root/usr/share/frost-desktop/" 2>/dev/null || install -m644 share/* "$root/usr/share/frost-desktop/"
 

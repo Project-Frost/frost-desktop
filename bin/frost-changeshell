@@ -1,0 +1,94 @@
+#!/bin/bash
+# frost-env changeshell: put the new shell in place, then remove the old one.
+#   --user-files SHELL   only the files in the home folder (used by the installer)
+set -euo pipefail
+rev=b202838e85e805d6a591d3638de098ec00fb4d9b
+hash=9c668591686100d3b30e2d802fc0ab23f308909e5364f3687c8515ed85c7e8aa
+dir=${XDG_CONFIG_HOME:-$HOME/.config}/frost
+source=$HOME/.local/share/darkshadows-shell
+
+die() { echo "$*" >&2; exit 1; }
+(( EUID != 0 )) || die 'Run this as your normal user. It asks for your password when needed.'
+
+current() {
+    local name
+    name=$(cat "$dir/shell" 2>/dev/null || true)
+    case "$name" in classic|darkshadows) echo "$name" ;; *) echo serpantinum ;; esac
+}
+
+save() {
+    local file
+    mkdir -p "$dir"
+    file=$(mktemp "$dir/.shell.XXXXXX")
+    printf '%s\n' "$1" >"$file"
+    mv -f "$file" "$dir/shell"
+}
+
+has_darkshadows() {
+    [[ -f $HOME/.config/hypr/hyprland.lua && -x $HOME/.local/bin/rice-desktop &&
+       -f $HOME/.config/quickshell/rice-desktop/shell.qml ]]
+}
+
+add_darkshadows() {
+    if has_darkshadows; then return; fi
+    local temp
+    mkdir -p "$HOME/.local/share"
+    temp=$(mktemp -d "$HOME/.local/share/darkshadows.XXXXXX")
+    trap 'rm -rf -- "$temp"' RETURN
+    echo 'Downloading DarkShadow Shell…'
+    curl -fLsS --retry 3 "https://codeload.github.com/shadowww-dev/DarkShadowShell/tar.gz/$rev" -o "$temp/source.tar.gz" || return 1
+    echo "$hash  $temp/source.tar.gz" | sha256sum --status -c - || { echo 'The download is damaged.' >&2; return 1; }
+    if [[ ! -d $source ]]; then
+        mkdir "$temp/source"
+        tar -xzf "$temp/source.tar.gz" --strip-components=1 -C "$temp/source" || return 1
+        mv "$temp/source" "$source"
+    fi
+    # Its installer reloads a running Hyprland and starts its bar. The session is
+    # still the old shell's, so don't let it find that session.
+    env -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u WAYLAND_DISPLAY -u DISPLAY \
+        bash "$source/install.sh" --yes --no-packages --no-aur --no-input-group --wm=hyprland \
+        --skip=waybar,toys,calendar,mpvpaper </dev/null || return 1
+    has_darkshadows
+}
+
+remove_darkshadows() {
+    [[ -x $HOME/.local/bin/rice-uninstall ]] || return 0
+    "$HOME/.local/bin/rice-uninstall" --yes </dev/null
+    if has_darkshadows; then return 1; fi
+    # Only our own copy. A clone made by the user stays.
+    rm -rf -- "$source"
+}
+
+if [[ ${1:-} == --user-files ]]; then
+    [[ ${2:-} == darkshadows ]] || exit 2
+    add_darkshadows || die 'DarkShadow Shell could not be installed.'
+    save darkshadows
+    exit
+fi
+
+old=$(current)
+new=${1:-}
+case "$new" in
+    '') echo "$old"; exit ;;
+    darkshadow) new=darkshadows ;;
+    darkshadows|serpantinum|classic) ;;
+    *) echo 'Unknown shell. Choose darkshadows, serpantinum or classic.' >&2; exit 2 ;;
+esac
+
+case "$new" in
+    darkshadows)
+        sudo /usr/bin/frost-shell-files add darkshadows && add_darkshadows ||
+            die "DarkShadow Shell could not be installed. Your $old shell was not changed." ;;
+    serpantinum)
+        sudo /usr/bin/frost-shell-files add serpantinum ||
+            die "Serpantinum could not be installed. Your $old shell was not changed." ;;
+esac
+save "$new"
+if [[ $new != darkshadows ]]; then
+    remove_darkshadows || echo 'DarkShadow Shell could not be removed completely. Run rice-uninstall to finish.' >&2
+fi
+if [[ $new != serpantinum ]]; then
+    sudo /usr/bin/frost-shell-files remove serpantinum || echo 'Serpantinum could not be removed.' >&2
+fi
+echo
+echo "Shell: $new. Log out and back in to start it."
