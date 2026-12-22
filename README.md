@@ -113,12 +113,26 @@ replace the compositor in an unrelated SDDM session.
 
 ## Game Mode
 
-Open **Game Mode** from Games or run `frost-game`. Select a library with
-Left/Right or the shoulder buttons. Use the D-pad or left stick to select a
-title and A to launch. B or Escape exits. With a mouse, click a platform,
-a title, then Play. The launcher scans installed Steam manifests, RetroArch
-JSON playlists and local Game entries on startup. It ships no game content.
-Use `python3 tests/games.py` for the library fixtures.
+Press Super + G, open **Game Mode** from Games or run `frost-game`. It is a
+full-screen launcher for a controller, keyboard or mouse. The cross layout is
+inspired by [LineXinBar](https://github.com/Petexy/LineXinBar).
+
+| Action | Controller | Keyboard |
+|---|---|---|
+| Change library | Left / Right, shoulder buttons | Left / Right |
+| Pick a game | Up / Down | Up / Down, Page Up / Down |
+| Play | A | Enter |
+| Panel | B | Esc |
+| Return from a game | Guide button | Super + G |
+
+The panel has volume, brightness, the running game, exit and power. Closing a
+game, restarting and shutting down need a second press. DarkShadow Shell uses
+Super + G for its own game bar, so open Game Mode from the app menu there.
+
+Libraries come from installed Steam games, RetroArch playlists and local Game
+entries. Covers and backgrounds are the ones Steam and RetroArch have already
+saved. Game Mode reads local files only and ships no game content. Run
+`python3 tests/games.py` for its tests.
 
 ## Installation
 

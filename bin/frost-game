@@ -1,15 +1,61 @@
 #!/usr/bin/python
-"""Frost Game Mode. Only scan local installed libraries while this window is open."""
+"""Frost Game Mode: a console-style launcher for a controller, keyboard or mouse.
+
+Left and right pick a library, up and down pick a game. The panel (Esc, B or the
+guide button) has volume, the running game and power. The cross layout follows
+LineXinBar (https://github.com/Petexy/LineXinBar); the code and icons are Frost's own.
+"""
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as C
+from dataclasses import dataclass, field
+import datetime
+import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
+import threading
+import time
+
+
+@dataclass
+class Game:
+    source: str
+    name: str
+    command: object
+    detail: str = ""
+    cover: str = ""
+    hero: str = ""
+    played: int = 0
+    app: str = ""
+    client: bool = False    # "Open Steam" and the like
+    key: str = field(init=False)
+
+    def __post_init__(self):
+        self.key = f"{self.source}:{self.app or self.name}"
+        self.title = self.source if self.client else self.name
+
+
+def steam_art(root, app, kind):
+    """Artwork that Steam has already saved. A picture chosen by the user goes first."""
+    names = {"cover": ("library_600x900.jpg", "library_capsule.jpg"), "hero": ("library_hero.jpg",)}[kind]
+    for pattern in [f"userdata/*/config/grid/{app}{'p' if kind=='cover' else '_hero'}.{ext}" for ext in ("png","jpg")]:
+        for path in root.glob(pattern):
+            return str(path)
+    cache = root/"appcache/librarycache"
+    for name in names:
+        for pattern in (f"{app}/{name}", f"{app}/*/{name}", f"{app}_{name}"):
+            for path in cache.glob(pattern):
+                return str(path)
+    return ""
 
 
 def library(home):
+    """Installed games. Reads local files only."""
     steam = shutil.which("steam")
     retro = shutil.which("retroarch")
     flat = shutil.which("flatpak")
@@ -24,15 +70,16 @@ def library(home):
                 retro = [flat,"run",package]
     if steam:
         cmd = [steam] if isinstance(steam,str) else steam
-        roots = {data/"Steam", home/".steam/steam",home/".var/app/com.valvesoftware.Steam/.local/share/Steam"}
-        for root in list(roots):
+        clients = [data/"Steam", home/".steam/steam", home/".var/app/com.valvesoftware.Steam/.local/share/Steam"]
+        roots = set(clients)
+        for root in clients:
             try:
                 vdf = (root/"steamapps/libraryfolders.vdf").read_text(errors="replace")
                 roots.update(Path(p) for p in re.findall(r'"path"\s+"(/[^"]+)"', vdf))
             except OSError:
                 continue
         seen = set()
-        for root in roots:
+        for root in sorted(roots):
             for manifest in (root/"steamapps").glob("appmanifest_*.acf"):
                 try:
                     fields = dict(re.findall(r'"(\w+)"\s+"([^"]+)"',manifest.read_text(errors="replace")))
@@ -42,14 +89,17 @@ def library(home):
                     if fields["name"].startswith(("Proton ", "Steam Linux Runtime","Steamworks Common")):
                         continue
                     seen.add(app)
-                    yield "Steam",fields["name"],cmd+["-applaunch",app]
+                    art = {kind: next(filter(None,(steam_art(r,app,kind) for r in clients)),"") for kind in ("cover","hero")}
+                    played = fields.get("LastPlayed","0")
+                    yield Game("Steam",fields["name"],cmd+["-applaunch",app],app=app,
+                               played=int(played) if played.isdecimal() else 0,**art)
                 except (KeyError,ValueError,OSError):
                     continue
-        yield "Steam","Open Steam",cmd
+        yield Game("Steam","Open Steam",cmd,"Store, downloads and friends",client=True)
     if retro:
         cmd = [retro] if isinstance(retro,str) else retro
         for base in (config,home/".var/app/org.libretro.RetroArch/config"):
-            for playlist in (base/"retroarch/playlists").glob("*.lpl"):
+            for playlist in sorted((base/"retroarch/playlists").glob("*.lpl")):
                 try:
                     doc = json.loads(playlist.read_text(encoding="utf-8-sig"))
                     for row in doc["items"]:
@@ -60,13 +110,22 @@ def library(home):
                         if core in (None,"","DETECT"):
                             core = doc.get("default_core_path")
                         args = ["-L",core] if core and os.path.isabs(core) and Path(core).is_file() else []
-                        yield "RetroArch",row.get("label") or Path(rom).stem,cmd+args+[rom]
+                        name = row.get("label") or Path(rom).stem
+                        system = Path(row.get("db_name") or playlist.name).stem
+                        # RetroArch replaces these characters in picture names.
+                        picture = re.sub(r'[&*/:`<>?\\|"]',"_",name)+".png"
+                        art = [str(p) if p.is_file() else "" for p in
+                               (base/"retroarch/thumbnails"/system/kind/picture for kind in ("Named_Boxarts","Named_Snaps"))]
+                        yield Game("RetroArch",name,cmd+args+[rom],system.split(" - ",1)[-1],*art,app=rom)
                 except (TypeError,KeyError,ValueError,OSError,AttributeError):
                     continue
-        yield "RetroArch","Open RetroArch",cmd
+        yield Game("RetroArch","Open RetroArch",cmd,"Cores, playlists and settings",client=True)
 
 
 class Pad:
+    BUTTONS = [(5,"Guide"),(1,"Escape"),(4,"Escape"),(0,"Return"),(6,"Return"),(9,"Left"),(10,"Right"),
+               (11,"Up"),(12,"Down"),(13,"Left"),(14,"Right")]
+
     def __init__(self):
         self.lib = lib = C.CDLL("libSDL2-2.0.so.0")
         lib.SDL_GameControllerOpen.restype = C.c_void_p
@@ -74,192 +133,991 @@ class Pad:
         lib.SDL_SetHint(b"SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", b"1")
         if lib.SDL_Init(0x2000):
             raise OSError("SDL controller initialization failed")
-        self.device = None
+        self.devices = []
+        self.count = 0
         self.last = None
+        self.since = 0
+        self.playstation = False
 
     def poll(self):
         lib = self.lib
         lib.SDL_PumpEvents()
         lib.SDL_FlushEvents(0,65535)
-        if self.device and not lib.SDL_GameControllerGetAttached(self.device):
-            lib.SDL_GameControllerClose(self.device)
-            self.device = None
-        if not self.device:
-            for i in range(lib.SDL_NumJoysticks()):
-                if lib.SDL_IsGameController(i):
-                    self.device = C.c_void_p(lib.SDL_GameControllerOpen(i))
-                    if self.device:
-                        break
-        if not self.device:
-            return
-        for i,key in [(1,"Escape"),(4,"Escape"),(0,"Return"),(6,"Return"),(9,"Left"),(10,"Right"),
-                      (11,"Up"),(12,"Down"),(13,"Left"),(14,"Right")]:
-            if lib.SDL_GameControllerGetButton(self.device,i):
+        gone = [d for d in self.devices if not lib.SDL_GameControllerGetAttached(d)]
+        if gone or self.count != lib.SDL_NumJoysticks():
+            self.count = lib.SDL_NumJoysticks()
+            for device in self.devices:
+                lib.SDL_GameControllerClose(device)
+            opened = (lib.SDL_GameControllerOpen(i) for i in range(lib.SDL_NumJoysticks()) if lib.SDL_IsGameController(i))
+            self.devices = [C.c_void_p(d) for d in opened if d]
+        # Any controller can drive the menu.
+        for device in self.devices:
+            key = self.read(device)
+            if key:
+                self.playstation = lib.SDL_GameControllerGetType(device) in (3,4,7)
+                return key
+
+    def read(self, device):
+        for i,key in self.BUTTONS:
+            if self.lib.SDL_GameControllerGetButton(device,i):
                 return key
         for axis,keys in enumerate([("Left","Right"),("Up","Down")]):
-            value = lib.SDL_GameControllerGetAxis(self.device,axis)
+            value = self.lib.SDL_GameControllerGetAxis(device,axis)
             if abs(value)>16000:
                 return keys[value>0]
 
+    def press(self, now):
+        """The key to act on now. Holding a direction repeats it."""
+        key = self.poll()
+        if key != self.last:
+            self.last, self.since = key, now+.4
+            return key
+        if key in ("Left","Right","Up","Down") and now >= self.since:
+            self.since = now+.09
+            return key
+
+
+def descendants(pid):
+    """pid and everything it started."""
+    children = {}
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent = int(stat.read_text().rsplit(")",1)[1].split()[1])
+        except (OSError,IndexError,ValueError):
+            continue
+        children.setdefault(parent,[]).append(int(stat.parent.name))
+    found = [pid]
+    for item in found:
+        found += children.get(item,[])
+    return found
+
+
+def steam_process(app):
+    """Steam wraps each game in a process that names its AppId."""
+    want = f"AppId={app}".encode()
+    for path in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            words = path.read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if want in words and b"SteamLaunch" in words:
+            return int(path.parent.name)
+
+
+class Session:
+    """The game that Game Mode started."""
+    def __init__(self, game, pid=None, child=None):
+        self.game, self.pid, self.child = game, pid, child
+        self.begun = time.monotonic()
+        self.closing = 0
+        self.seen = game.source != "Steam" or game.client
+        self.framed = game.source == "Steam" and game.client    # Steam has many windows
+
+    def alive(self):
+        if self.game.source == "Steam" and not self.game.client:
+            if self.child:
+                self.child.poll()
+            self.pid = steam_process(self.game.app)
+            self.seen = self.seen or bool(self.pid)
+            # The client can update itself or ask something before the game starts.
+            return bool(self.pid) or not self.seen and time.monotonic()-self.begun < 300
+        if self.child:
+            return self.child.poll() is None
+        return bool(self.pid) and Path(f"/proc/{self.pid}").exists()
+
+    def window(self):
+        """Its newest window in Hyprland."""
+        if not self.pid or not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            return None
+        pids = descendants(self.pid)
+        try:
+            clients = [c for c in json.loads(output("hyprctl","-j","clients")) if c.get("pid") in pids and c.get("mapped")]
+        except ValueError:
+            return None
+        return min(clients,key=lambda c:c.get("focusHistoryID",0),default=None)
+
+    def close(self, how=signal.SIGTERM):
+        self.closing = self.closing or time.monotonic()
+        if self.pid:
+            for pid in reversed(descendants(self.pid)):
+                try:
+                    os.kill(pid,how)
+                except OSError:
+                    pass
+
+
+GLYPHS = {
+    "recent": "M32 10A22 22 0 1 1 31.9 10ZM32 19V33L41 39",
+    "all": "M12 16Q12 12 16 12H24Q28 12 28 16V24Q28 28 24 28H16Q12 28 12 24ZM36 16Q36 12 40 12H48Q52 12 52 16V24Q52 28 48 28H40Q36 28 36 24Z"
+           "M12 40Q12 36 16 36H24Q28 36 28 40V48Q28 52 24 52H16Q12 52 12 48ZM36 40Q36 36 40 36H48Q52 36 52 40V48Q52 52 48 52H40Q36 52 36 48Z",
+    "Steam": "M20 18H44C52 18 57 29 58 41C58 50 50 52 46 45L42 39H22L18 45C14 52 6 50 6 41C7 29 12 18 20 18ZM17 28H27M22 23V33M41 25V25.1M47 31V31.1",
+    "RetroArch": "M32 8A7 7 0 1 1 31.9 8ZM32 22V42M16 42H48Q52 42 52 46V54H12V46Q12 42 16 42ZM42 35H48V42",
+    "Local": "M10 22L32 10L54 22V44L32 56L10 44ZM10 22L32 34L54 22M32 34V56",
+    "play": "M20 14L50 32L20 50Z",
+    "close": "M18 18L46 46M46 18L18 46",
+    "volume": "M10 26H19L31 16V48L19 38H10ZM40 24Q46 32 40 40M46 17Q56 32 46 47",
+    "brightness": "M32 22A10 10 0 1 1 31.9 22ZM32 8V13M32 51V56M8 32H13M51 32H56M15 15L18.5 18.5M45.5 45.5L49 49M49 15L45.5 18.5M18.5 45.5L15 49",
+    "desktop": "M8 16Q8 12 12 12H52Q56 12 56 16V38Q56 42 52 42H12Q8 42 8 38ZM22 54H42M32 42V54",
+    "sleep": "M37 10A22 22 0 1 0 54 40A19 19 0 0 1 37 10Z",
+    "restart": "M50 32A18 18 0 1 1 44.5 19M46 8V20H34",
+    "power": "M32 9V30M20 16A21 21 0 1 0 44 16",
+}
+TAU = math.tau
+
+
+def ease(value, goal, dt, speed=14):
+    value += (goal-value)*(1-math.exp(-dt*speed))
+    return goal if abs(goal-value) < .002 else value
+
+
+def mix(a, b, t):
+    return a+(b-a)*t
+
+
+def along(points, d):
+    """Piecewise linear value at offset d."""
+    if d <= points[0][0]:
+        return points[0][1]
+    for (x,a),(y,b) in zip(points,points[1:]):
+        if d <= y:
+            return mix(a,b,(d-x)/(y-x))
+    return points[-1][1]
+
+
+def output(*command):
+    try:
+        return subprocess.run(command,capture_output=True,text=True,timeout=2).stdout
+    except (OSError,subprocess.SubprocessError):
+        return ""
+
 
 def main():
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")/"frost"
+    runtime.mkdir(parents=True,exist_ok=True)
+    lock = open(runtime/"game-mode","a+")
+    try:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except OSError:
+        # Already open, maybe behind a game: bring it to the front.
+        lock.seek(0)
+        os.kill(int(lock.read()),signal.SIGUSR1)
+        return
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+
     import gi
-    gi.require_version("Gtk","3.0")
-    gi.require_version("Gdk","3.0")
-    from gi.repository import Gtk,Gdk,GLib,Gio,GdkPixbuf
+    for name,version in (("Gtk","4.0"),("Gdk","4.0"),("Gsk","4.0"),("Graphene","1.0"),("GdkPixbuf","2.0")):
+        gi.require_version(name,version)
+    from gi.repository import Gdk,GdkPixbuf,Gio,GLib,GLibUnix,Graphene,Gsk,Gtk,Pango
     GLib.set_prgname("frost-game")
-    window = Gtk.Window(title="Frost Game Mode")
-    window.connect("destroy",lambda *_: Gtk.main_quit())
-    css = Gtk.CssProvider()
-    css.load_from_data(b"""
-    window {background:linear-gradient(125deg,#061328,#103d69 55%,#176584);}
-    label,button {color:#eefaff;font:16px sans-serif;}
-    button {background:#194268;box-shadow:none;border:1px solid transparent;border-radius:16px;padding:12px;}
-    button:hover {background:#336699;}
-    button.selected {background:#287eee;border-color:#81ceff;}
-    #title {font:bold 30px sans-serif;}
-    #hint {color:#b4ddff;font:14px sans-serif;}
-    #play {background:#bcf5ff;} #play label {color:#092542;font:bold 17px sans-serif;}
-    """)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),css,600)
-    def label(text,name):
-        widget = Gtk.Label(label=text,xalign=0)
-        widget.set_name(name)
-        widget.set_line_wrap(True)
-        return widget
-    def button(text,callback):
-        widget = Gtk.Button.new_with_label(text)
-        widget.set_can_focus(False)
-        widget.connect("clicked",lambda *_:callback())
-        return widget
-    items = list(library(Path.home()))
-    for app in Gio.AppInfo.get_all():
-        key = (app.get_id() or "").lower()
-        if app.should_show() and "Game" in (app.get_categories() or "").split(";") and not any(
-                n in key for n in ("frost-game","steam","retroarch")):
-            items.append(("Local",app.get_display_name(),app))
-    items.sort(key=lambda i:(i[1].startswith("Open "),i[1].casefold()))
-    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=18,margin=32)
-    window.add(panel)
-    top = Gtk.Box(spacing=16)
-    logo = "/usr/share/frost-desktop/logo.png"
-    if Path(logo).exists():
-        top.add(Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(logo,42,42,True)))
-    top.pack_start(label("FROST    /    GAME MODE","hint"),True,True,0)
-    top.add(button("Exit to desktop   ×",window.destroy))
-    panel.add(top)
-    tabs = Gtk.Box(spacing=8)
-    panel.add(tabs)
-    body = Gtk.Box(spacing=36)
-    panel.pack_start(body,True,True,0)
-    scroll = Gtk.ScrolledWindow()
-    scroll.set_policy(Gtk.PolicyType.NEVER,Gtk.PolicyType.AUTOMATIC)
-    scroll.set_size_request(240,110)
-    body.pack_start(scroll,True,True,0)
-    rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5)
-    scroll.add(rows)
-    detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=14,valign=Gtk.Align.CENTER)
-    body.pack_start(detail,True,True,0)
-    platform,title = label("","hint"),label("","title")
-    icon = Gtk.Image.new_from_icon_name("input-gaming", Gtk.IconSize.DIALOG)
-    icon.set_pixel_size(88)
-    icon.set_halign(Gtk.Align.START)
-    detail.add(icon)
-    detail.add(platform)
-    detail.add(title)
-    play = button("▶    Play",lambda:launch())
-    play.set_name("play")
-    detail.add(play)
-    hint = label("← →   Library       ↑ ↓   Browse       A / Enter   Play       B / Esc   Exit","hint")
-    panel.add(hint)
-    names = ["All games","Steam","RetroArch","Local"]
-    tab = selected = 0
-    games = []
+    Gtk.init()
 
-    def launch():
-        if not games:
-            return
-        target = games[selected][2]
-        try:
-            if isinstance(target,list):
-                subprocess.Popen(target)
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home()/".local/state")/"frost/games.json"
+    try:
+        history = {k:int(v) for k,v in json.loads(state.read_text()).items()}
+    except (OSError,ValueError,AttributeError,TypeError):
+        history = {}
+
+    def load():
+        games = list(library(Path.home()))
+        for app in Gio.AppInfo.get_all():
+            key = (app.get_id() or "").lower()
+            if app.should_show() and "Game" in (app.get_categories() or "").split(";") and not any(
+                    n in key for n in ("frost-game","steam","retroarch")):
+                games.append(Game("Local",app.get_display_name(),app,"On this computer",app=app.get_id() or ""))
+        for game in games:
+            game.played = max(game.played,history.get(game.key,0))
+        return sorted(games,key=lambda g:(g.client,g.name.casefold()))
+
+    def color(r,g,b,a=1.0):
+        c = Gdk.RGBA()
+        c.red,c.green,c.blue,c.alpha = r/255,g/255,b/255,max(0,min(1,a))
+        return c
+
+    def white(a=1.0):
+        return color(255,255,255,a)
+
+    def rect(x,y,w,h):
+        return Graphene.Rect().init(x,y,w,h)
+
+    def point(x,y):
+        return Graphene.Point().init(x,y)
+
+    def rounded(x,y,w,h,r):
+        shape = Gsk.RoundedRect()
+        shape.init_from_rect(rect(x,y,w,h),r)
+        return shape
+
+    def stops(*rows):
+        result = []
+        for offset,tone in rows:
+            stop = Gsk.ColorStop()
+            stop.offset,stop.color = offset,tone
+            result.append(stop)
+        return result
+
+    paths = {name:Gsk.Path.parse(text) for name,text in GLYPHS.items()}
+    pen = Gsk.Stroke.new(4)
+    pen.set_line_cap(Gsk.LineCap.ROUND)
+    pen.set_line_join(Gsk.LineJoin.ROUND)
+    icons = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+
+    class Pictures:
+        """Loads artwork in the background and keeps the last few."""
+        def __init__(self, changed):
+            self.pool = ThreadPoolExecutor(2)
+            self.ready, self.changed = {}, changed
+
+        def get(self, path):
+            if not path:
+                return None
+            if path in self.ready:
+                self.ready[path] = self.ready.pop(path)
+                return self.ready[path]
+            self.ready[path] = None
+            self.pool.submit(self.read,path)
+
+        def read(self, path):
+            try:
+                texture = Gdk.Texture.new_from_filename(path)
+            except GLib.Error:
+                texture = None
+            GLib.idle_add(self.store,path,texture)
+
+        def store(self, path, texture):
+            self.ready[path] = texture
+            while len(self.ready) > 32:
+                self.ready.pop(next(iter(self.ready)))
+            self.changed()
+
+    class Screen(Gtk.Widget):
+        def __init__(self):
+            super().__init__(hexpand=True,vexpand=True)
+            self.still = os.environ.get("FROST_SOFTWARE") == "1"
+            self.clock = 0
+            self.stamp = None
+            self.phase = 0
+            self.dirty = True
+            self.hits = []
+            self.layouts = {}
+            self.pictures = Pictures(self.wake)
+            self.backdrop = None
+            try:
+                share = Path("/usr/share/frost-desktop")
+                small = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(share/"Alpenglow.png"),24,15,False)
+                small = small.scale_simple(384,240,GdkPixbuf.InterpType.HYPER)
+                self.backdrop = Gdk.MemoryTexture.new(small.get_width(),small.get_height(),
+                    Gdk.MemoryFormat.R8G8B8A8 if small.get_has_alpha() else Gdk.MemoryFormat.R8G8B8,
+                    small.read_pixel_bytes(),small.get_rowstride())
+                self.logo = Gdk.Texture.new_from_filename(str(share/"logo.png"))
+            except GLib.Error:
+                self.logo = None
+            self.flakes = [((i*.61803)%1,(i*.75487)%1,.4+(i*.3571)%1) for i in range(70)]
+            self.tab = 0
+            self.tab_at = 0.0
+            self.row_at = 0.0
+            self.column = 1.0
+            self.rows = {}
+            self.hero, self.hero_next, self.hero_since, self.hero_alpha = "","",0,0.0
+            self.panel = False
+            self.panel_at = 0.0
+            self.panel_row = 0
+            self.armed = None
+            self.device = "keyboard"
+            self.playstation = False
+            self.session = None
+            self.starting = 0
+            self.notice, self.notice_until = "",0
+            self.volume = self.brightness = None
+            self.battery = None
+            self.refresh()
+            self.status()
+
+        # Data ---------------------------------------------------------------
+        def refresh(self):
+            keep = self.tabs[self.tab][0] if self.rows else None
+            chosen = self.game()
+            games = load()
+            real = [g for g in games if not g.client]
+            recent = sorted((g for g in real if g.played),key=lambda g:-g.played)[:12]
+            self.tabs = [("recent","Recent",recent)] if recent else []
+            self.tabs += [("all","All games",real)]
+            for source,title in (("Steam","Steam"),("RetroArch","RetroArch"),("Local","This computer")):
+                rows = [g for g in games if g.source==source]
+                if rows:
+                    self.tabs.append((source,title,rows))
+            names = [t[0] for t in self.tabs]
+            self.tab = names.index(keep) if keep in names else 0
+            self.tab_at = float(self.tab)
+            self.rows = {name:self.rows.get(name,0) for name in names}
+            keys = [g.key for g in self.games()]
+            if chosen and chosen.key in keys:
+                self.rows[names[self.tab]] = keys.index(chosen.key)
+            self.row_at = float(self.row())
+            self.wake()
+
+        def games(self):
+            return self.tabs[self.tab][2]
+
+        def row(self):
+            return max(0,min(self.rows[self.tabs[self.tab][0]],len(self.games())-1))
+
+        def game(self):
+            return self.games()[self.row()] if self.rows and self.games() else None
+
+        def status(self):
+            self.battery = None
+            for supply in Path("/sys/class/power_supply").glob("BAT*"):
+                try:
+                    self.battery = int((supply/"capacity").read_text()),(supply/"status").read_text().strip()=="Charging"
+                except (OSError,ValueError):
+                    continue
+            self.wake()
+            return True
+
+        def levels(self):
+            match = re.search(r"([\d.]+)",output("wpctl","get-volume","@DEFAULT_AUDIO_SINK@"))
+            self.volume = min(1,float(match[1])) if match else None
+            fields = output("brightnessctl","-m","-c","backlight").split(",")
+            self.brightness = int(fields[3].rstrip("%"))/100 if len(fields)>3 and fields[3].endswith("%") else None
+
+        def say(self, text, seconds=6):
+            self.notice,self.notice_until = text,time.monotonic()+seconds
+            self.wake()
+
+        # Actions ------------------------------------------------------------
+        def key(self, key, device="keyboard"):
+            self.device = device
+            self.set_cursor_from_name("none")
+            self.wake()
+            if key == "Guide":
+                self.toggle(True if not window.is_active() else not self.panel)
+            elif self.panel:
+                self.panel_key(key)
+            elif key == "Escape":
+                self.toggle(True)
+            elif key in ("Return","KP_Enter","space"):
+                self.launch()
+            elif key in ("Left","Right"):
+                self.choose_tab(self.tab+(1 if key=="Right" else -1))
+            elif key in ("Up","Down","Page_Up","Page_Down","Home","End"):
+                step = {"Up":-1,"Down":1,"Page_Up":-5,"Page_Down":5,"Home":-10**6,"End":10**6}[key]
+                self.choose(self.row()+step)
             else:
-                target.launch([],None)
-            window.iconify()
-        except (OSError,GLib.Error) as error:
-            hint.set_text(str(error))
+                return False
+            return True
 
-    def highlight(box,index):
-        for i,widget in enumerate(box.get_children()):
-            ctx = widget.get_style_context()
-            (ctx.add_class if i==index else ctx.remove_class)("selected")
+        def choose_tab(self, index):
+            index = max(0,min(index,len(self.tabs)-1))
+            if index != self.tab:
+                self.tab = index
+                self.row_at = float(self.row())
+                self.column = 0.0
+                self.wake()
 
-    def choose(i):
-        nonlocal selected
-        selected = i
-        highlight(rows,i)
-        source = games[i][0] if games else names[tab]
-        icon.set_from_icon_name({"Steam":"steam","RetroArch":"retroarch"}.get(source,"input-gaming"), Gtk.IconSize.DIALOG)
-        if not Gtk.IconTheme.get_default().has_icon({"Steam":"steam","RetroArch":"retroarch"}.get(source,"input-gaming")):
-            icon.set_from_icon_name("input-gaming",Gtk.IconSize.DIALOG)
-        platform.set_text(games[i][0].upper() if games else "YOUR LIBRARY")
-        title.set_text(games[i][1] if games else [
-            "Install Steam or RetroArch, or add a local game.",
-            "Install Steam and download a game.",
-            "Import your games into a RetroArch playlist.",
-            "Install a game with a desktop shortcut."][tab])
-        play.set_visible(bool(games))
-        if games:
-            region = rows.get_children()[i].get_allocation()
-            scroll.get_vadjustment().clamp_page(region.y,region.y+region.height)
+        def choose(self, index):
+            if self.games():
+                self.rows[self.tabs[self.tab][0]] = max(0,min(index,len(self.games())-1))
+                self.wake()
 
-    def switch(index):
-        nonlocal tab,games
-        tab = index%len(names)
-        highlight(tabs,tab)
-        games = [row for row in items if not tab or row[0]==names[tab]]
-        for old in rows.get_children():
-            old.destroy()
-        for i,(_,name,_) in enumerate(games):
-            row = button(name,lambda i=i:choose(i))
-            row.get_child().set_ellipsize(3)
-            row.get_child().set_xalign(0)
-            rows.add(row)
-        rows.show_all()
-        scroll.get_vadjustment().set_value(0)
-        choose(0)
+        def launch(self):
+            game = self.game()
+            if not game or self.starting > time.monotonic():
+                return
+            if self.session and self.session.alive():
+                if self.session.game.key == game.key:
+                    self.resume()
+                else:
+                    self.say(f"{self.session.game.title} is still running. Close it from the panel first.")
+                return
+            try:
+                if isinstance(game.command,list):
+                    child = subprocess.Popen(game.command,stdin=subprocess.DEVNULL,start_new_session=True)
+                    self.session = Session(game,child.pid,child)
+                else:
+                    self.session = Session(game)
+                    context = Gdk.Display.get_default().get_app_launch_context()
+                    def launched(_context,_app,data,session=self.session):
+                        pid = data.lookup_value("pid",None)
+                        session.pid = pid and pid.unpack()
+                    context.connect("launched",launched)
+                    game.command.launch([],context)
+            except (OSError,GLib.Error) as error:
+                self.session = None
+                self.say(f"{game.name} could not start: {getattr(error,'message',None) or error}")
+                return
+            self.starting = time.monotonic()+20
+            if not game.client:
+                history[game.key] = int(time.time())
+                try:
+                    state.parent.mkdir(parents=True,exist_ok=True)
+                    draft = state.with_suffix(".new")
+                    draft.write_text(json.dumps(history))
+                    draft.replace(state)
+                except OSError:
+                    pass
+            self.wake()
 
-    def action(key):
-        if key == "Escape":
-            window.destroy()
-        elif key in ("Return","KP_Enter"):
-            launch()
-        elif key in ("Left","Right"):
-            switch(tab+(1 if key=="Right" else -1))
-        elif games and key in ("Up","Down"):
-            choose((selected+(1 if key=="Down" else -1))%len(games))
+        def watch(self):
+            """Once a second: did the game close?"""
+            if self.session and not self.session.alive():
+                session,self.session = self.session,None
+                self.starting = 0
+                code = session.child and session.child.returncode
+                if code and not session.closing and session.game.source != "Steam" and time.monotonic()-session.begun < 5:
+                    self.say(f"{session.game.title} closed right after starting (code {code}).",10)
+                self.refresh()
+                raise_window()
+            elif self.session and self.session.closing:
+                if time.monotonic()-self.session.closing > 6:
+                    self.session.close(signal.SIGKILL)
+            elif self.session and not self.session.framed:
+                # A tiled game would share the screen with this window.
+                target = self.session.window()
+                if target and not target.get("floating"):
+                    self.session.framed = True
+                    if target.get("fullscreen") != 2:    # 1 is only maximized
+                        focus(target)
+            return True
+
+        def resume(self):
+            """Back to the running game."""
+            self.toggle(False)
+            target = self.session and self.session.window()
+            if target:
+                focus(target)
+                return
+            window.minimize()
+
+        def entries(self):
+            """Rows of the panel: glyph, text, action, and a level for sliders."""
+            rows = []
+            if self.session:
+                name = self.session.game.title
+                rows += [("play",f"Back to {name}",self.resume,None),
+                         ("close",f"Close {name}",self.stop,None)]
+            if self.volume is not None:
+                rows.append(("volume","Volume","volume",self.volume))
+            if self.brightness is not None:
+                rows.append(("brightness","Brightness","brightness",self.brightness))
+            return rows+[("desktop","Exit to desktop",window.close,None),
+                         ("sleep","Sleep",lambda:self.power("suspend"),None),
+                         ("restart","Restart",lambda:self.power("reboot"),None),
+                         ("power","Power off",lambda:self.power("poweroff"),None)]
+
+        def toggle(self, show):
+            if show and not self.panel:
+                self.levels()
+                self.panel_row = 0
+            self.panel,self.armed = show,None
+            self.wake()
+
+        def panel_key(self, key):
+            rows = self.entries()
+            self.panel_row = min(self.panel_row,len(rows)-1)
+            glyph,_,action,level = rows[self.panel_row]
+            if key == "Escape":
+                self.toggle(False)
+            elif key in ("Up","Down"):
+                self.armed = None
+                self.panel_row = (self.panel_row+(1 if key=="Down" else -1))%len(rows)
+            elif key in ("Left","Right") and level is not None:
+                self.adjust(action,level+(.05 if key=="Right" else -.05))
+            elif key in ("Return","KP_Enter","space") and level is None:
+                # Losing progress or shutting down takes a second press.
+                if glyph in ("close","restart","power") and self.armed != glyph:
+                    self.armed = glyph
+                else:
+                    self.armed = None
+                    action()
+
+        def adjust(self, name, level):
+            level = max(0,min(1,round(level*20)/20))
+            if name == "volume":
+                self.volume = level
+                command = ["wpctl","set-volume","@DEFAULT_AUDIO_SINK@",f"{level:.2f}"]
+            else:
+                level = max(.05,level)
+                self.brightness = level
+                command = ["brightnessctl","-q","-c","backlight","set",f"{level*100:.0f}%"]
+            Gio.Subprocess.new(command,Gio.SubprocessFlags.STDERR_SILENCE)
+            self.wake()
+
+        def stop(self):
+            self.toggle(False)
+            if self.session:
+                self.session.close()
+                # A hidden game may be paused. It has to run to save and quit.
+                target = self.session.window()
+                if target:
+                    focus(target)
+
+        def power(self, action):
+            self.toggle(False)
+            try:
+                Gio.Subprocess.new(["loginctl",action],Gio.SubprocessFlags.NONE)
+            except GLib.Error as error:
+                self.say(error.message)
+
+        # Pointer ------------------------------------------------------------
+        def click(self, x, y):
+            self.device = "keyboard"
+            for (left,top,width,height),action in reversed(self.hits):
+                if left<=x<=left+width and top<=y<=top+height:
+                    action(x)
+                    self.wake()
+                    return
+
+        def pick(self, index):
+            if index == self.row():
+                self.launch()
+            else:
+                self.choose(index)
+
+        def pick_panel(self, index, x):
+            glyph,_,action,level = self.entries()[index]
+            if index != self.panel_row:
+                self.panel_row,self.armed = index,None
+            if level is None:
+                self.panel_key("Return")
+            else:
+                left,width = self.slider
+                self.adjust(action,(x-left)/width)
+
+        # Animation ----------------------------------------------------------
+        def wake(self):
+            self.dirty = True
+
+        def frame(self, _widget, frame_clock):
+            now = frame_clock.get_frame_time()/1e6
+            dt = min(.05,now-(self.stamp or now))
+            self.stamp = now
+            if not window.is_active() and not self.dirty:
+                return True
+            before = self.tab_at,self.row_at,self.column,self.panel_at,self.hero_alpha
+            self.tab_at = ease(self.tab_at,self.tab,dt)
+            self.row_at = ease(self.row_at,self.row(),dt)
+            self.column = ease(self.column,1,dt,10)
+            self.panel_at = ease(self.panel_at,float(self.panel),dt,16)
+            game = self.game()
+            want = game.hero if game else ""
+            if want != self.hero_next:
+                self.hero_next,self.hero_since = want,now
+            if self.hero != self.hero_next:
+                # Wait until the selection rests, then fade over.
+                self.hero_alpha = ease(self.hero_alpha,0,dt,12)
+                if self.hero_alpha == 0 and now-self.hero_since > .18:
+                    self.hero = self.hero_next
+            elif self.hero and self.pictures.get(self.hero):
+                self.hero_alpha = ease(self.hero_alpha,1,dt,5)
+            moving = before != (self.tab_at,self.row_at,self.column,self.panel_at,self.hero_alpha)
+            pending = self.hero != self.hero_next or self.starting > time.monotonic()
+            if self.notice and time.monotonic() > self.notice_until:
+                self.notice = ""
+                moving = True
+            self.clock += 1
+            # The slow background is fine at half the frame rate.
+            if moving or self.dirty or pending or not self.still and self.clock%2:
+                self.phase += 0 if self.still else dt if moving or self.dirty else dt*2
+                self.dirty = False
+                self.queue_draw()
+            return True
+
+        # Drawing ------------------------------------------------------------
+        def text(self, s, words, x, y, size, tone, bold=False, width=0, align=0, lines=1):
+            """Draw one text. y is its vertical centre, align 0 left, .5 centre, 1 right."""
+            size = max(1,round(size))
+            key = words,size,bold,round(width),lines
+            layout = self.layouts.get(key)
+            if not layout:
+                if len(self.layouts) > 300:
+                    self.layouts.clear()
+                layout = self.create_pango_layout(words)
+                font = Pango.FontDescription("Inter, Noto Sans, Sans")
+                font.set_absolute_size(size*Pango.SCALE)
+                font.set_weight(Pango.Weight.SEMIBOLD if bold else Pango.Weight.NORMAL)
+                layout.set_font_description(font)
+                if width:
+                    layout.set_width(round(width*Pango.SCALE))
+                    layout.set_height(-lines)
+                    layout.set_ellipsize(Pango.EllipsizeMode.END)
+                self.layouts[key] = layout
+            w,h = layout.get_pixel_size()
+            s.save()
+            s.translate(point(x-w*align,y-h/2))
+            s.append_layout(layout,tone)
+            s.restore()
+            return w
+
+        def glyph(self, s, name, x, y, size, tone):
+            s.save()
+            s.translate(point(x-size/2,y-size/2))
+            s.scale(size/64,size/64)
+            s.append_stroke(paths[name],pen,tone)
+            s.restore()
+
+        def picture(self, s, texture, x, y, w, h):
+            """Fill the box and crop what does not fit."""
+            scale = max(w/texture.get_width(),h/texture.get_height())
+            tw,th = texture.get_width()*scale,texture.get_height()*scale
+            s.append_scaled_texture(texture,Gsk.ScalingFilter.TRILINEAR,rect(x+(w-tw)/2,y+(h-th)/2,tw,th))
+
+        def tile(self, s, x, y, size, glow, alpha):
+            """Glass square around (x, y). glow 1 is the selected look."""
+            box = rounded(x-size/2,y-size/2,size,size,size*.26)
+            if glow > .01:
+                s.append_outset_shadow(box,color(255,130,150,.38*glow*alpha),0,0,0,size*.28)
+            s.push_rounded_clip(box)
+            area = rect(x-size/2,y-size/2,size,size)
+            s.append_color(white(.11*alpha),area)
+            if glow > .01:
+                s.append_linear_gradient(area,point(x-size/2,y-size/2),point(x+size/2,y+size/2),stops(
+                    (0,color(255,184,143,glow*alpha)),(.5,color(214,112,176,glow*alpha)),(1,color(106,82,212,glow*alpha))))
+            s.append_linear_gradient(area,point(x,y-size/2),point(x,y+size/2),stops((0,white(.2*alpha)),(.5,white(0))))
+            s.pop()
+            line = white((.16+.3*glow)*alpha)
+            s.append_border(box,[1.5]*4,[line]*4)
+
+        def do_snapshot(self, s):
+            w,h = self.get_width(),self.get_height()
+            if not w or not h:
+                return
+            u = min(h/1080,w/1500)
+            self.hits = []
+            self.scene(s,w,h,u)
+            self.cross(s,w,h,u)
+            self.chrome(s,w,h,u)
+            if self.starting > time.monotonic() and self.session:
+                self.loading(s,w,h,u)
+            if self.panel_at > 0:
+                self.side(s,w,h,u)
+
+        def scene(self, s, w, h, u):
+            full = rect(0,0,w,h)
+            s.append_color(color(20,13,44),full)
+            if self.backdrop:
+                s.append_scaled_texture(self.backdrop,Gsk.ScalingFilter.LINEAR,full)
+            s.append_linear_gradient(full,point(0,0),point(0,h),stops(
+                (0,color(18,12,44,.80)),(.55,color(26,14,52,.66)),(1,color(10,7,28,.92))))
+            art = self.hero_alpha > 0 and self.pictures.get(self.hero)
+            if art:
+                left,height = w*.34,h*.74
+                area = rect(left,0,w-left,height)
+                s.push_mask(Gsk.MaskMode.ALPHA)
+                s.append_linear_gradient(area,point(left,0),point(left+(w-left)*.6,0),stops(
+                    (0,white(0)),(1,white(.72*self.hero_alpha))))
+                s.pop()
+                s.push_mask(Gsk.MaskMode.ALPHA)
+                s.append_linear_gradient(area,point(0,height*.45),point(0,height),stops((0,white()),(1,white(0))))
+                s.pop()
+                s.push_clip(area)
+                self.picture(s,art,left,0,w-left,height)
+                s.pop()
+                s.pop()
+                s.pop()
+            t = self.phase
+            for i,(base,swing,speed,tone) in enumerate((
+                    (.70,.060,.19,(255,150,140)),(.735,.075,.14,(214,120,200)),(.76,.050,.23,(150,130,255)))):
+                tops,bottoms = [],[]
+                for n in range(10):
+                    x = n/9
+                    y = base+swing*math.sin(TAU*(x*.9+i*.31)+t*speed*2)+swing*.45*math.sin(TAU*(x*1.9+i*.17)-t*speed*3)
+                    tops.append((x*w,y*h))
+                    bottoms.append((x*w,(y+.022+.05*(1+math.sin(TAU*(x*1.3+i*.4)+t*speed*2.3)))*h))
+                line = Gsk.PathBuilder.new()
+                self.curve(line,tops,True)
+                band = Gsk.PathBuilder.new()
+                self.curve(band,tops,True)
+                self.curve(band,bottoms[::-1],False)
+                band.close()
+                s.push_fill(band.to_path(),Gsk.FillRule.WINDING)
+                s.append_linear_gradient(rect(0,h*.5,w,h*.5),point(0,h*(base-swing)),point(0,h*(base+.14)),stops(
+                    (0,color(*tone,.20)),(1,color(*tone,0))))
+                s.pop()
+                s.append_stroke(line.to_path(),self.thin(u),color(*tone,.38))
+            for x,y,z in self.flakes:
+                fall = (y+t*.012*z)%1
+                size = (1+2.2*z)*u
+                s.append_color(white(.42*z*math.sin(math.pi*fall)),
+                               rect(((x+.012*math.sin(t*.5*z+y*9))%1)*w,fall*h,size,size))
+
+        def thin(self, u):
+            return Gsk.Stroke.new(max(1,1.6*u))
+
+        @staticmethod
+        def curve(path, points, start):
+            if start:
+                path.move_to(*points[0])
+            else:
+                path.line_to(*points[0])
+            for i in range(len(points)-1):
+                before,a,b,after = points[max(0,i-1)],points[i],points[i+1],points[min(len(points)-1,i+2)]
+                path.cubic_to(a[0]+(b[0]-before[0])/6,a[1]+(b[1]-before[1])/6,
+                              b[0]-(after[0]-a[0])/6,b[1]-(after[1]-a[1])/6,*b)
+
+        def cross(self, s, w, h, u):
+            column,bar = w*.17,h*.27
+            # Games first, so that one passing by goes under the bar.
+            games = self.games()
+            where = [(-2,-.08),(-1,.085),(0,.525),(1,.72),(2,.825),(3,.93),(4,1.04)]
+            fade = [(-2,0),(-1,.6),(0,1),(1,.9),(2,.62),(3,.3),(4,0)]
+            for i in range(max(0,int(self.row_at)-2),min(len(games),int(self.row_at)+6)):
+                d = i-self.row_at
+                alpha = along(fade,d)*self.column
+                if -1 < d < 0:
+                    alpha *= abs(2*d+1)
+                if alpha <= .01:
+                    continue
+                self.entry(s,games[i],column+(1-self.column)*40*u,along(where,d)*h,max(0,1-abs(d)),alpha,w,u,i)
+            if not games:
+                text = "No games yet. Install Steam, or import games in RetroArch."
+                self.text(s,text,column+130*u,h*.525,26*u,white(.8*self.column),width=w-column-200*u)
+            for i,(name,title,_) in enumerate(self.tabs):
+                d = i-self.tab_at
+                near = max(0,1-abs(d))
+                x = column+(d*168+math.copysign(min(abs(d),1)*34,d))*u
+                size = mix(96,158,near)*u
+                alpha = max(0,min(1,mix(.72,1,near)-max(0,-d-.4)*.5))
+                if alpha <= 0 or x > w+size:
+                    continue
+                self.tile(s,x,bar,size,near,alpha)
+                self.glyph(s,name,x,bar,size*.52,white(mix(.8,1,near)*alpha))
+                if near > .3:
+                    self.text(s,title,x,bar+size/2+24*u,25*u,white((near-.3)/.7),True,align=.5)
+                self.hits.append(((x-size/2,bar-size/2,size,size),lambda _,i=i:self.choose_tab(i)))
+
+        def entry(self, s, game, x, y, near, alpha, w, u, index):
+            cover = self.pictures.get(game.cover)
+            if cover:
+                height = mix(88,232,near)*u
+                width = height*(.68 if cover.get_width()<=cover.get_height() else 1)
+                box = rounded(x-width/2,y-height/2,width,height,mix(8,14,near)*u)
+                s.push_opacity(alpha)
+                s.append_outset_shadow(box,color(0,0,0,.45),0,6*u,0,20*u)
+                s.push_rounded_clip(box)
+                self.picture(s,cover,x-width/2,y-height/2,width,height)
+                s.pop()
+                line = white(.15+.6*near)
+                s.append_border(box,[mix(1,2.5,near)*u]*4,[line]*4)
+                s.pop()
+            else:
+                height = width = mix(72,150,near)*u
+                self.tile(s,x,y,height,near*.9,alpha)
+                icon = None
+                if not isinstance(game.command,list) and game.command.get_icon():
+                    icon = icons.lookup_by_gicon(game.command.get_icon(),128,self.get_scale_factor(),
+                                                 Gtk.TextDirection.NONE,Gtk.IconLookupFlags(0))
+                if icon:
+                    size = height*.62
+                    s.push_opacity(alpha)
+                    s.save()
+                    s.translate(point(x-size/2,y-size/2))
+                    icon.snapshot(s,size,size)
+                    s.restore()
+                    s.pop()
+                else:
+                    self.glyph(s,game.source,x,y,height*.5,white(.95*alpha))
+            left = x+130*u
+            room = w-left-60*u
+            running = self.session and self.session.game.key==game.key
+            line = "Running" if running else game.detail or game.source
+            if self.tabs[self.tab][0] in ("all","recent") and game.source=="RetroArch":
+                line = f"RetroArch  ·  {game.detail}"
+            if game.played and not running:
+                line += "  ·  Played "+self.day(game.played)
+            self.text(s,game.name,left,y-near*22*u,mix(25,40,near)*u,white(alpha),near>.5,room)
+            if near > .4:
+                tone = color(255,196,160,alpha*(near-.4)/.6) if running else white(.72*alpha*(near-.4)/.6)
+                self.text(s,line,left,y+30*u,21*u,tone,width=room)
+            self.hits.append(((x-width/2,y-height/2,w*.6,height),lambda _:self.pick(index)))
+
+        @staticmethod
+        def day(stamp):
+            then,today = datetime.date.fromtimestamp(stamp),datetime.date.today()
+            days = (today-then).days
+            if days < 2:
+                return "yesterday" if days==1 else "today"
+            return then.strftime("%-d %B" if then.year==today.year else "%-d %B %Y")
+
+        def chrome(self, s, w, h, u):
+            edge = 48*u
+            if self.logo:
+                s.append_scaled_texture(self.logo,Gsk.ScalingFilter.TRILINEAR,rect(edge,edge-14*u,40*u,40*u))
+            now = datetime.datetime.now()
+            x = w-edge
+            x -= self.text(s,now.strftime("%H:%M"),x,edge+6*u,28*u,white(),True,align=1)+18*u
+            x -= self.text(s,now.strftime("%a %-d %b"),x,edge+6*u,22*u,white(.75),align=1)+26*u
+            if self.battery:
+                level,charging = self.battery
+                x -= self.text(s,f"{level}%"+(" ⚡" if charging else ""),x,edge+6*u,22*u,
+                               color(255,160,140) if level<=15 and not charging else white(.75),align=1)
+            if self.notice:
+                self.text(s,self.notice,edge,h-edge,22*u,color(255,205,175),width=w*.55)
+            pad = self.device=="pad"
+            yes,no = ("✕","○") if self.playstation else ("A","B")
+            rows = [(no if pad else "Esc","Close" if self.panel else "Panel",lambda _:self.toggle(not self.panel))]
+            if self.panel or self.game():
+                verb = "Select" if self.panel else "Open" if self.game().client else "Play"
+                rows.append((yes if pad else "Enter",verb,lambda _:self.key("Return")))
+            x = w-edge
+            for cap,label,action in rows:
+                right = x
+                x -= self.text(s,label,x,h-edge,22*u,white(.85),align=1)+12*u
+                width = max(34*u,(16+len(cap)*13)*u)
+                box = rounded(x-width,h-edge-17*u,width,34*u,17*u if pad else 8*u)
+                s.append_border(box,[1.5*u]*4,[white(.6)]*4)
+                self.text(s,cap,x-width/2,h-edge,18*u,white(.95),True,align=.5)
+                x -= width
+                self.hits.append(((x,h-edge-24*u,right-x,48*u),action))
+                x -= 36*u
+
+        def loading(self, s, w, h, u):
+            s.append_color(color(12,8,30,.72),rect(0,0,w,h))
+            for i in range(8):
+                angle = TAU*i/8
+                glow = ((i/8-time.monotonic()*.9)%1)**2
+                size = 11*u
+                x,y = w/2+math.cos(angle)*34*u-size/2,h*.44+math.sin(angle)*34*u-size/2
+                s.push_rounded_clip(rounded(x,y,size,size,size/2))
+                s.append_color(white(.15+.85*(1-glow)),rect(x,y,size,size))
+                s.pop()
+            self.text(s,f"Starting {self.session.game.title}",w/2,h*.56,32*u,white(),True,align=.5)
+            self.hits = []
+
+        def side(self, s, w, h, u):
+            shown = self.panel_at
+            s.append_color(color(8,5,24,.55*shown),rect(0,0,w,h))
+            width = 520*u
+            left = -width*(1-shown)
+            self.hits = [((0,0,w,h),lambda _:self.toggle(False)),((left,0,width,h),lambda _:None)]
+            s.append_color(color(30,20,60,.94),rect(left,0,width,h))
+            s.append_linear_gradient(rect(left,0,width,h),point(0,0),point(0,h),stops(
+                (0,color(255,160,140,.14)),(.5,color(160,110,220,.05)),(1,color(0,0,0,.15))))
+            s.append_color(white(.12),rect(left+width-1,0,1,h))
+            self.text(s,"Game Mode",left+48*u,80*u,34*u,white(),True)
+            rows = self.entries()
+            self.panel_row = min(self.panel_row,len(rows)-1)
+            y = 170*u
+            for i,(glyph,label,_,level) in enumerate(rows):
+                if glyph == "desktop":
+                    s.append_color(white(.12),rect(left+48*u,y-24*u,width-96*u,1))
+                    y += 24*u
+                tall = (92 if level is not None else 68)*u
+                box = rounded(left+28*u,y,width-56*u,tall,18*u)
+                if i == self.panel_row:
+                    s.push_rounded_clip(box)
+                    area = rect(left+28*u,y,width-56*u,tall)
+                    s.append_linear_gradient(area,point(left,y),point(left+width,y),stops(
+                        (0,color(240,140,140,.62)),(1,color(122,92,216,.62))))
+                    s.pop()
+                middle = y+(30*u if level is not None else tall/2)
+                self.glyph(s,glyph,left+66*u,middle,32*u,white(.95))
+                if self.armed == glyph:
+                    label = "Press again to "+{"close":"close the game","restart":"restart","power":"power off"}[glyph]
+                self.text(s,label,left+102*u,middle,24*u if self.armed!=glyph else 20*u,white(),i==self.panel_row,width-170*u)
+                if level is not None:
+                    self.text(s,f"{level*100:.0f}%",left+width-52*u,middle,20*u,white(.8),align=1)
+                    start,length = left+102*u,width-154*u
+                    self.slider = start,length
+                    for size,tone in ((length,white(.22)),(length*level,white(.95))):
+                        if size >= 1:
+                            s.push_rounded_clip(rounded(start,y+62*u,size,8*u,min(4*u,size/2)))
+                            s.append_color(tone,rect(start,y+62*u,size,8*u))
+                            s.pop()
+                self.hits.append(((left+28*u,y,width-56*u,tall),lambda x,i=i:self.pick_panel(i,x)))
+                y += tall+(36 if i+1<len(rows) and rows[i+1][0]=="desktop" else 8)*u
+
+    def dispatch(*calls):
+        for call in calls:
+            output("hyprctl","dispatch",f"hl.dsp.{call}")
+
+    def focus(client):
+        target = f'window = "address:{client["address"]}"'
+        dispatch(f"focus({{ {target} }})")
+        if not client.get("floating"):
+            dispatch(f'window.fullscreen({{ action = "set", mode = "fullscreen", {target} }})')
+
+    def raise_window():
+        if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+            dispatch('focus({ window = "class:^(frost-game)$" })')
         else:
-            return False
+            window.present()
         return True
 
-    for i,name in enumerate(names):
-        tabs.add(button(name,lambda i=i:switch(i)))
-    window.connect("key-press-event",lambda w,e:action(Gdk.keyval_name(e.keyval)))
+    window = Gtk.Window(title="Frost Game Mode",decorated=False)
+    window.set_default_size(1280,720)
+    screen = Screen()
+    window.set_child(screen)
+    loop = GLib.MainLoop()
+    window.connect("close-request",lambda *_:loop.quit())
+
+    keys = Gtk.EventControllerKey()
+    keys.connect("key-pressed",lambda _c,value,_code,_mods:screen.key(Gdk.keyval_name(value) or ""))
+    window.add_controller(keys)
+    click = Gtk.GestureClick(button=0)
+    click.connect("released",lambda g,_n,x,y:screen.toggle(not screen.panel) if g.get_current_button()==3 else screen.click(x,y))
+    screen.add_controller(click)
+    wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES|Gtk.EventControllerScrollFlags.DISCRETE)
+    def scrolled(_controller,dx,dy):
+        key = ("Down" if dy>0 else "Up") if dy else "Right" if dx>0 else "Left"
+        screen.key(key)
+        screen.set_cursor(None)
+        return True
+    wheel.connect("scroll",scrolled)
+    screen.add_controller(wheel)
+    motion = Gtk.EventControllerMotion()
+    spot = [None]
+    def moved(_controller,x,y):
+        if spot[0] and spot[0] != (x,y):
+            screen.set_cursor(None)
+        spot[0] = x,y
+    motion.connect("motion",moved)
+    screen.add_controller(motion)
+
+    def activity(*_):
+        if window.is_active():
+            window.fullscreen()    # another window may have taken it away
+        else:
+            screen.starting = 0
+        screen.wake()
+    window.connect("notify::is-active",activity)
+    screen.add_tick_callback(screen.frame)
+    GLib.timeout_add_seconds(1,screen.watch)
+    GLib.timeout_add_seconds(20,screen.status)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT,signal.SIGUSR1,raise_window)
+    GLibUnix.signal_add(GLib.PRIORITY_DEFAULT,signal.SIGTERM,lambda:loop.quit())
+
+    called = [0]
+    def pressed(key, playstation):
+        now = time.monotonic()
+        # Right after the guide button the window may still be on its way to the front.
+        if key == "Guide" or window.is_active() or now-called[0] < 1:
+            screen.playstation = playstation
+            away = not window.is_active()
+            screen.key(key,"pad")
+            if key == "Guide" and away:
+                called[0] = now
+                raise_window()
+            elif key != "Guide" and not screen.panel:
+                called[0] = 0
+
+    def listen():
+        """Own thread, so that a slow frame never swallows a short press."""
+        try:
+            pad = Pad()
+        except (OSError,AttributeError):
+            GLib.idle_add(screen.say,"Controllers are not available. Use the arrow keys and Enter.")
+            return
+        while True:
+            key = pad.press(time.monotonic())
+            if key:
+                GLib.idle_add(pressed,key,pad.playstation)
+            time.sleep(.01 if pad.devices else .25)
+    threading.Thread(target=listen,daemon=True).start()
     window.fullscreen()
-    window.show_all()
-    switch(0)
-    try:
-        pad = Pad()
-        def tick():
-            key = pad.poll()
-            if key and key!=pad.last and window.is_active():
-                action(key)
-            pad.last = key
-            return True
-        GLib.timeout_add(40,tick)
-    except OSError:
-        hint.set_text("Controller unavailable   ·   Use arrows, Enter and Esc")
-    Gtk.main()
+    window.present()
+    loop.run()
 
 
 if __name__ == "__main__":
