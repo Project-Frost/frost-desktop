@@ -59,6 +59,7 @@ if [[ $(cat "$dir/session" 2>/dev/null || true) != kde ]] && ! grep -qw nomodese
           -f $HOME/.config/hypr/hyprland.lua && -f $HOME/.config/quickshell/rice-desktop/shell.qml ]]; then
         export FROST_SHELL=darkshadows PATH="$PATH:$HOME/.local/bin"
         config=/usr/share/frost-desktop/darkshadows.lua
+        python3 -I /usr/share/frost-desktop/darkshadows-frost.py || true
     fi
     result=0
     start-hyprland -- --config "$config" >"$dir/hyprland.log" 2>&1 || result=$?
