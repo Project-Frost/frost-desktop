@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Id": "FrostRetro",
+        "Name": "Frost Retro",
+        "Description": "Glass window frames",
+        "License": "MIT",
+        "Version": "1.0"
+    },
+    "KPackageStructure": "KWin/Aurorae"
+}

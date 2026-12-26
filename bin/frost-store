@@ -1,0 +1,894 @@
+#!/usr/bin/python
+"""Frost Store. Type a name, open its page and install it from the Arch and Artix mirrors.
+
+Everything comes from pacman. Names, icons and screenshots of desktop apps are in
+Arch's AppStream catalogue (archlinux-appstream-data). Without it the store still works.
+"""
+import gzip
+import html
+import importlib.util
+from importlib.machinery import SourceFileLoader
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import threading
+from urllib.request import Request, urlopen
+from xml.etree import ElementTree
+
+import gi
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
+
+ASSETS = Path("/usr/share/frost-desktop")
+CATALOG = Path("/usr/share/swcatalog")
+CACHE = Path(GLib.get_user_cache_dir()) / "frost-store"
+RUN = "/usr/bin/frost-store-run"
+V = Gtk.Orientation.VERTICAL
+ENV = dict(os.environ, LC_ALL="C")
+LIMIT = 80
+
+POPULAR = ["firefox", "steam", "discord", "obs-studio", "vlc", "gimp", "telegram-desktop",
+           "libreoffice-fresh", "blender", "krita", "code", "inkscape", "kdenlive", "audacity",
+           "thunderbird", "qbittorrent", "prismlauncher", "lutris"]
+TITLES = {"gimp": "GIMP"}
+CATEGORIES = [("Games", {"Game"}), ("Internet", {"Network"}), ("Graphics", {"Graphics"}),
+              ("Audio & video", {"AudioVideo", "Audio", "Video"}), ("Office", {"Office"}),
+              ("Development", {"Development"}), ("Education", {"Education", "Science"}),
+              ("Tools", {"Utility", "System"})]
+
+
+# ---------------------------------------------------------------- packages
+
+def pacman(*args):
+    done = subprocess.run(["pacman", "--color", "never", *args], capture_output=True, text=True,
+                          errors="replace", env=ENV, stdin=subprocess.DEVNULL)
+    return done.stdout
+
+
+def parse_search(text):
+    """Turn the output of `pacman -Ss` into packages. The first repository wins, as in pacman."""
+    found = {}
+    name = None
+    for line in text.splitlines():
+        if line.startswith("    "):
+            if name:
+                found[name]["info"] = line.strip()
+            name = None
+            continue
+        match = re.match(r"([^/\s]+)/(\S+) (\S+)(.*)", line)
+        name = None
+        if match and match[2] not in found:
+            name = match[2]
+            found[name] = dict(name=name, repo=match[1], version=match[3], info="",
+                               installed="[installed" in match[4])
+    return found
+
+
+def parse_info(text):
+    """The first record of `pacman -Si` or `pacman -Qi`."""
+    info, key = {}, None
+    for line in text.split("\n\n")[0].splitlines():
+        match = re.match(r"(\S[^:]*?)\s*: (.*)", line)
+        if match:
+            key = match[1]
+            info[key] = match[2].strip()
+        elif key and line.startswith(" "):
+            info[key] += " " + line.strip()
+    return info
+
+
+def paragraphs(node):
+    parts = []
+    for item in node:
+        if item.tag == "p":
+            parts.append(" ".join("".join(item.itertext()).split()))
+        elif item.tag in ("ul", "ol"):
+            parts += ["•  " + " ".join("".join(li.itertext()).split()) for li in item if li.tag == "li"]
+    return "\n\n".join(parts)
+
+
+def read_catalog(folder):
+    """Desktop apps by package name, from the AppStream catalogue."""
+    lang = "{http://www.w3.org/XML/1998/namespace}lang"
+    apps = {}
+    for file in sorted((folder / "xml").glob("*.xml.gz")):
+        with gzip.open(file) as stream:
+            origin = ""
+            for event, node in ElementTree.iterparse(stream, ("start", "end")):
+                if event == "start":
+                    if node.tag == "components":
+                        origin = node.get("origin", "")
+                    continue
+                if node.tag != "component":
+                    continue
+                package = node.findtext("pkgname")
+                if node.get("type") in ("desktop-application", "desktop", "console-application") and package:
+                    def text(tag):
+                        return next((x.text or "" for x in node.findall(tag) if lang not in x.attrib), "")
+                    icons = [x for x in node.findall("icon") if x.get("type") == "cached" and x.text]
+                    icons.sort(key=lambda x: int(x.get("width") or 64))
+                    icon = ""
+                    if icons:
+                        size = icons[-1].get("width") or "64"
+                        icon = str(folder / "icons" / origin / f"{size}x{size}" / icons[-1].text)
+                    shot = ""
+                    for image in node.iter("image"):
+                        width = int(image.get("width") or 0)
+                        if image.text and image.text.startswith("https://") and (not shot or 600 <= width <= 1300):
+                            shot = image.text
+                    described = next((x for x in node.findall("description") if lang not in x.attrib), None)
+                    row = dict(title=text("name"), summary=text("summary"), icon=icon, shot=shot,
+                               text=paragraphs(described) if described is not None else "",
+                               kinds=[x.text for x in node.findall("categories/category") if x.text],
+                               desktop=node.findtext("launchable") or "",
+                               graphical=node.get("type") != "console-application")
+                    old = apps.get(package)
+                    # A package can hold several apps. Show the one that carries its name.
+                    if not old or "startcenter" in row["desktop"] or (
+                            "startcenter" not in old["desktop"] and package in row["title"].lower().replace(" ", "-")
+                            and package not in old["title"].lower().replace(" ", "-")):
+                        apps[package] = row
+                node.clear()
+    return apps
+
+
+def catalog():
+    files = sorted((CATALOG / "xml").glob("*.xml.gz"))
+    if not files:
+        return {}
+    stamp = [[f.name, f.stat().st_mtime, f.stat().st_size] for f in files]
+    saved = CACHE / "catalog-1.json"
+    try:
+        data = json.loads(saved.read_text())
+        if data["stamp"] == stamp:
+            return data["apps"]
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        apps = read_catalog(CATALOG)
+    except (OSError, ElementTree.ParseError, ValueError):
+        return {}
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        temp = saved.with_suffix(".new")
+        temp.write_text(json.dumps(dict(stamp=stamp, apps=apps)))
+        temp.replace(saved)
+    except OSError:
+        pass
+    return apps
+
+
+def load():
+    packages = parse_search(pacman("-Ss"))
+    local = {}
+    for line in pacman("-Q").splitlines():
+        name, _, version = line.partition(" ")
+        local[name] = version
+    for name in local:
+        if name not in packages:
+            packages[name] = dict(name=name, repo="", version=local[name], info="", installed=True)
+    apps = catalog()
+    for name, row in packages.items():
+        row["installed"] = name in local
+        row["local"] = local.get(name, "")
+        row["app"] = apps.get(name)
+        row["title"] = TITLES.get(name) or (row["app"] or {}).get("title") or name
+        row["find"] = f'{name} {row["title"]}'.lower()
+        row["about"] = (row["app"] or {}).get("summary") or row["info"]
+    return packages
+
+
+def search(packages, query):
+    """Best matches first: the exact name, then names that begin with it, then the rest."""
+    query = " ".join(query.lower().split())
+    words = query.split()
+    if not words:
+        return []
+    dashed = query.replace(" ", "-")
+    hits = []
+    for row in packages.values():
+        find, about = row["find"], f'{row["about"]} {row["info"]}'.lower()
+        if not all(word in find or word in about for word in words):
+            continue
+        name, title = row["name"], row["title"].lower()
+        if query == title or dashed == name:
+            rank = 0
+        elif title.startswith(query) or name.startswith(dashed):
+            rank = 1
+        elif all(word in find for word in words):
+            rank = 2
+        else:
+            rank = 3
+        app = row["app"]
+        kind = 0 if app and app["graphical"] else 1 if app else 2
+        if name.startswith("lib32-") or name.endswith(("-debug", "-docs")):
+            kind = 3
+        hits.append(((rank > 2, kind if rank else 0, rank, len(title), name), row))
+    hits.sort(key=lambda hit: hit[0])
+    return [row for _, row in hits]
+
+
+# ---------------------------------------------------------------- widgets
+
+def style(widget, name):
+    widget.get_style_context().add_class(name)
+    return widget
+
+
+def label(text, css=None, **options):
+    item = Gtk.Label(label=text, xalign=0, **options)
+    if css:
+        style(item, css)
+    return item
+
+
+def button(text, action, css=None):
+    item = Gtk.Button(label=text)
+    if css:
+        style(item, css)
+    item.connect("clicked", lambda _: action())
+    return item
+
+
+def clear(box):
+    for child in box.get_children():
+        child.destroy()
+
+
+def picture(row, size):
+    app = row.get("app") or {}
+    path = row.get("picture") or app.get("icon")
+    scale = 1
+    if path:
+        try:
+            return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size * scale, size * scale, True))
+        except GLib.Error:
+            pass
+    theme = Gtk.IconTheme.get_default()
+    for name in (row.get("name", ""), "package-x-generic", "application-x-executable"):
+        if name and theme.has_icon(name):
+            image = Gtk.Image.new_from_icon_name(name, Gtk.IconSize.DIALOG)
+            image.set_pixel_size(size)
+            return image
+    return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(str(ASSETS / "icons/app.svg"), size, size, True))
+
+
+class Store(Gtk.Window):
+    def __init__(self, query=""):
+        super().__init__(title="Frost Store")
+        self.set_default_size(1040, 740)
+        self.set_icon_name("frost")
+        self.packages, self.desktops, self.chosen = {}, [], None
+        self.history = []
+        self.job = None
+        self.hidden = False
+        self.connect("delete-event", self.closing)
+        self.connect("key-press-event", self.pressed)
+
+        # Frost Retro draws window frames itself. There the bar is a part of the page.
+        framed = "FROST_RETRO" in os.environ or "FROST_ZERO" in os.environ
+        header = Gtk.HeaderBar(show_close_button=not framed)
+        header.set_decoration_layout("close,minimize,maximize:")
+        if not framed:
+            self.set_titlebar(header)
+        self.back = button("‹  Back", self.go_back)
+        header.pack_start(self.back)
+        self.entry = Gtk.SearchEntry(placeholder_text="Search apps and packages", width_chars=18 if framed else 42, max_width_chars=42)
+        self.entry.connect("search-changed", self.typed)
+        self.entry.connect("activate", self.first_hit)
+        header.set_custom_title(self.entry)
+        header.pack_end(button("Installed", self.installed))
+
+        frame = Gtk.Box(orientation=V)
+        self.add(frame)
+        if framed:
+            frame.pack_start(header, False, False, 0)
+        self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+        frame.pack_start(self.scroll, True, True, 0)
+        self.page = Gtk.Box(orientation=V, spacing=14, margin=28)
+        self.scroll.add(self.page)
+
+        # One job at a time, always visible at the bottom.
+        self.bar = style(Gtk.Box(spacing=14, border_width=14), "jobbar")
+        self.bar.set_no_show_all(True)
+        words = Gtk.Box(orientation=V, spacing=6)
+        self.job_text = label("", ellipsize=Pango.EllipsizeMode.END)
+        self.job_bar = Gtk.ProgressBar()
+        words.add(self.job_text)
+        words.add(self.job_bar)
+        self.bar.pack_start(words, True, True, 0)
+        self.job_log = button("Details", self.show_log)
+        self.bar.pack_end(self.job_log, False, False, 0)
+        frame.pack_end(self.bar, False, False, 0)
+        self.log = []
+
+        self.message("Loading packages…", spinner=True)
+        self.back.set_no_show_all(True)
+        self.show_all()
+        self.entry.grab_focus()
+        self.reload(lambda: (self.entry.set_text(query) if query else self.home()))
+
+    # ---- data
+
+    def reload(self, then=None):
+        def work():
+            packages = load()
+            try:
+                desktops = json.loads((ASSETS / "desktops.json").read_text())
+            except (OSError, ValueError):
+                desktops = []
+            try:
+                self.chosen = Path("/etc/frost-desktops").read_text().split()
+            except OSError:
+                self.chosen = None
+            GLib.idle_add(done, packages, desktops)
+
+        def done(packages, desktops):
+            self.packages, self.desktops = packages, desktops
+            if then:
+                then()
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- pages
+
+    def fresh(self, place):
+        """Empty the page and remember where Back leads."""
+        clear(self.page)
+        self.scroll.get_vadjustment().set_value(0)
+        if place[0] == "home":
+            self.history = []
+        if self.history and self.history[-1] == place:
+            self.history.pop()
+        elif place[0] == "search" and self.history and self.history[-1][0] == "search":
+            self.history.pop()
+        self.history.append(place)
+        self.back.set_visible(len(self.history) > 1)
+
+    def go_back(self):
+        if len(self.history) < 2:
+            return
+        self.history.pop()
+        self.open_place(self.history.pop())
+
+    def open_place(self, place):
+        kind, value = place
+        if kind == "search":
+            if self.entry.get_text() != value:
+                self.entry.handler_block_by_func(self.typed)
+                self.entry.set_text(value)
+                self.entry.handler_unblock_by_func(self.typed)
+            self.results(value)
+        elif kind == "app" and value in self.packages:
+            self.app(value)
+        elif kind == "desktop":
+            self.desktop(value)
+        elif kind == "category":
+            self.category(value)
+        elif kind == "installed":
+            self.installed()
+        else:
+            self.home()
+
+    def message(self, text, spinner=False):
+        clear(self.page)
+        box = Gtk.Box(orientation=V, spacing=14, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER)
+        if spinner:
+            turn = Gtk.Spinner()
+            turn.set_size_request(32, 32)
+            turn.start()
+            box.add(turn)
+        box.add(style(Gtk.Label(label=text, justify=Gtk.Justification.CENTER, wrap=True), "quiet"))
+        self.page.pack_start(box, True, True, 60)
+        self.page.show_all()
+
+    def heading(self, text):
+        self.page.add(label(text, "heading"))
+
+    def cards(self, rows, action):
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                           min_children_per_line=1, max_children_per_line=3,
+                           column_spacing=12, row_spacing=12)
+        for row in rows:
+            line = Gtk.Box(spacing=14)
+            line.add(picture(row, 48))
+            words = Gtk.Box(orientation=V, spacing=3, valign=Gtk.Align.CENTER)
+            words.add(label(row["title"], "name", ellipsize=Pango.EllipsizeMode.END, max_width_chars=20))
+            words.add(label(row["about"] or row["name"], "quiet", ellipsize=Pango.EllipsizeMode.END, max_width_chars=26))
+            if row["installed"]:
+                words.add(label("Installed", "ok"))
+            line.pack_start(words, True, True, 0)
+            card = style(Gtk.Button(), "card")
+            card.add(line)
+            card.get_accessible().set_name(row["title"])
+            card.connect("clicked", lambda _, r=row: action(r))
+            grid.add(card)
+        for child in grid.get_children():
+            child.set_can_focus(False)
+        self.page.add(grid)
+
+    def open_row(self, row):
+        self.app(row["name"])
+
+    def home(self):
+        self.fresh(("home", ""))
+        if self.entry.get_text():
+            self.entry.handler_block_by_func(self.typed)
+            self.entry.set_text("")
+            self.entry.handler_unblock_by_func(self.typed)
+        if not any(row["repo"] for row in self.packages.values()):
+            self.message("The package list is empty. Connect to the internet and download it.")
+            self.page.pack_start(button("Download and update", lambda: self.start("Updating", ["update"]), "blue"), False, False, 0)
+            self.page.show_all()
+            return
+        chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=8,
+                            column_spacing=8, row_spacing=8)
+        if any(row["app"] for row in self.packages.values()):
+            for name, _ in CATEGORIES:
+                chips.add(button(name, lambda n=name: self.category(n)))
+            for child in chips.get_children():
+                child.set_can_focus(False)
+            self.page.add(chips)
+        self.heading("Popular")
+        self.cards([self.packages[n] for n in POPULAR if n in self.packages], self.open_row)
+        if self.desktops:
+            self.heading("Desktops")
+            self.page.add(label("Add another desktop and choose it on the sign-in screen.", "quiet"))
+            self.cards([self.desktop_row(d) for d in self.desktops], lambda row: self.desktop(row["slug"]))
+        self.page.show_all()
+
+    def category(self, name):
+        self.fresh(("category", name))
+        kinds = dict(CATEGORIES)[name]
+        rows = [row for row in self.packages.values()
+                if row["app"] and row["app"]["graphical"] and row["repo"] and kinds & set(row["app"]["kinds"])]
+        rows.sort(key=lambda row: (row["name"] not in POPULAR, row["title"].lower()))
+        self.heading(name)
+        self.page.add(label(f"{len(rows)} apps", "quiet"))
+        self.many(rows)
+        self.page.show_all()
+
+    def many(self, rows, shown=LIMIT):
+        self.cards(rows[:shown], self.open_row)
+        if len(rows) > shown:
+            def more():
+                last.destroy()
+                self.many(rows[shown:])
+                self.page.show_all()
+            last = button("Show more", more)
+            last.set_halign(Gtk.Align.CENTER)
+            self.page.add(last)
+
+    def installed(self):
+        self.fresh(("installed", ""))
+        self.heading("Installed")
+        self.page.add(label("Updates cover the whole system, all apps included.", "quiet"))
+        update = button("Update everything", lambda: self.start("Updating", ["update"]), "blue")
+        update.set_halign(Gtk.Align.START)
+        self.page.add(update)
+        mine = [row for row in self.packages.values() if row["installed"]]
+        apps = [row for row in mine if row["app"] and row["app"]["graphical"]]
+        apps.sort(key=lambda row: row["title"].lower())
+        if apps:
+            self.many(apps)
+        else:
+            self.page.add(label(f"{len(mine)} packages. Search for one to remove it.", "quiet"))
+        self.page.show_all()
+
+    def typed(self, entry):
+        if not self.packages:
+            return
+        text = entry.get_text().strip()
+        if text:
+            self.results(text)
+        elif self.history and self.history[-1][0] == "search":
+            self.home()
+
+    def first_hit(self, _):
+        hits = search(self.packages, self.entry.get_text())
+        if hits:
+            self.app(hits[0]["name"])
+
+    def results(self, text):
+        self.fresh(("search", text))
+        rows = search(self.packages, text)
+        if not rows:
+            self.message(f"No package matches “{text}”.\nCheck the spelling or try a shorter word.")
+            return
+        self.page.add(label("1 result" if len(rows) == 1 else f"{len(rows)} results", "quiet"))
+        self.many(rows)
+        self.page.show_all()
+
+    def top(self, row, line):
+        top = Gtk.Box(spacing=24)
+        art = picture(row, 96)
+        art.set_valign(Gtk.Align.START)
+        top.add(art)
+        words = Gtk.Box(orientation=V, spacing=5, valign=Gtk.Align.CENTER)
+        words.add(label(row["title"], "title", wrap=True))
+        words.add(label(row["about"], wrap=True))
+        words.add(label(line, "quiet", wrap=True))
+        top.pack_start(words, True, True, 0)
+        actions = Gtk.Box(orientation=V, spacing=9, valign=Gtk.Align.CENTER)
+        top.pack_end(actions, False, False, 0)
+        self.page.add(top)
+        return actions
+
+    def app(self, name):
+        self.fresh(("app", name))
+        row = self.packages[name]
+        meta = row["app"] or {}
+        actions = self.top(row, "  ·  ".join(x for x in (name, row["local"] or row["version"], row["repo"]) if x))
+        busy = bool(self.job)
+        if row["installed"]:
+            starter = self.starter(row)
+            if starter:
+                actions.add(button("Open", lambda: self.launch(starter), "blue"))
+            remove = button("Remove", lambda: self.ask_remove(row))
+            remove.set_sensitive(not busy)
+            actions.add(remove)
+        else:
+            install = button("Install", lambda: self.start(f"Installing {row['title']}", ["install", name]), "blue")
+            install.set_sensitive(not busy)
+            actions.add(install)
+
+        shot = Gtk.Box()
+        self.page.add(shot)
+        if meta.get("text"):
+            self.page.add(label(meta["text"], wrap=True, selectable=True, max_width_chars=90))
+        elif row["info"] and row["info"] != row["about"]:
+            self.page.add(label(row["info"], wrap=True))
+        facts = Gtk.Grid(column_spacing=28, row_spacing=8, margin_top=8)
+        self.page.add(facts)
+        self.page.show_all()
+
+        def details():
+            info = parse_info(pacman("-Qi" if row["installed"] else "-Si", name))
+            GLib.idle_add(fill, info)
+
+        def fill(info):
+            if self.history[-1] != ("app", name) or not facts.get_parent():
+                return
+            place = 0
+            for title, key in (("Download", "Download Size"), ("Space on disk", "Installed Size"),
+                               ("Licence", "Licenses"), ("Packaged", "Build Date"), ("Website", "URL"),
+                               ("Needs", "Depends On")):
+                value = info.get(key, "")
+                if not value or value == "None":
+                    continue
+                facts.attach(label(title, "quiet", valign=Gtk.Align.START), 0, place, 1, 1)
+                if key == "URL" and re.match(r"https?://\S+$", value):
+                    link = Gtk.Label(xalign=0, wrap=True)
+                    safe = html.escape(value, quote=True)
+                    link.set_markup(f'<a href="{safe}">{safe}</a>')
+                    facts.attach(link, 1, place, 1, 1)
+                else:
+                    facts.attach(label(re.sub(r"\s+", " ", value), wrap=True, max_width_chars=80), 1, place, 1, 1)
+                place += 1
+            facts.show_all()
+
+        def screenshot():
+            try:
+                request = Request(meta["shot"], headers={"User-Agent": "frost-store"})
+                with urlopen(request, timeout=12) as answer:
+                    data = answer.read(8_000_001)
+                if len(data) > 8_000_000:
+                    return
+                loader = GdkPixbuf.PixbufLoader()
+                loader.write(data)
+                loader.close()
+                image = loader.get_pixbuf()
+            except (OSError, ValueError, GLib.Error):
+                return
+            GLib.idle_add(show, image)
+
+        def show(image):
+            if self.history[-1] != ("app", name) or not shot.get_parent():
+                return
+            ratio = min(1, 820 / image.get_width(), 420 / image.get_height())
+            image = image.scale_simple(max(1, int(image.get_width() * ratio)), max(1, int(image.get_height() * ratio)),
+                                       GdkPixbuf.InterpType.BILINEAR)
+            shot.add(Gtk.Image.new_from_pixbuf(image))
+            shot.show_all()
+        threading.Thread(target=details, daemon=True).start()
+        if meta.get("shot"):
+            threading.Thread(target=screenshot, daemon=True).start()
+
+    def desktop_row(self, item):
+        ready = all(self.packages.get(name, {}).get("installed") for name in item["packages"]
+                    if name not in self.groups)
+        ready = ready and any(Path(path).is_file() for path in item["session"])
+        ready = ready and (self.chosen is None or item["slug"] in self.chosen)
+        return dict(name="", slug=item["slug"], title=item["name"], about=item["info"], installed=ready,
+                    picture=str(ASSETS / "icons/monitor.svg"))
+
+    def desktop(self, slug):
+        item = next((d for d in self.desktops if d["slug"] == slug), None)
+        if not item:
+            return self.home()
+        self.fresh(("desktop", slug))
+        row = self.desktop_row(item)
+        actions = self.top(row, "Desktop")
+        if row["installed"]:
+            if self.chosen and len(self.chosen) > 1:
+                hide = button("Remove from sign-in", lambda: self.start(f"Removing {item['name']} from the sign-in screen", ["hide", slug]))
+                hide.set_sensitive(not self.job)
+                actions.add(hide)
+            self.page.add(label("Log out, press the desktop name at the bottom of the sign-in screen and choose "
+                                f"{item['name']}. You can go back the same way.", wrap=True))
+        else:
+            install = button("Install", lambda: self.start(f"Installing {item['name']}", ["desktop", slug]), "blue")
+            install.set_sensitive(not self.job)
+            actions.add(install)
+            self.page.add(label("It is on this computer already, so this takes a moment." if item.get("included") else
+                                "This also updates the rest of the system. Your current desktop stays.", wrap=True))
+        self.page.add(label("Packages: " + ", ".join(item["packages"]), "quiet", wrap=True))
+        self.page.show_all()
+
+    # ---- starting apps
+
+    def starter(self, row):
+        meta = row["app"] or {}
+        found = []
+        for path in pacman("-Qlq", row["name"]).splitlines():
+            if path.startswith("/usr/share/applications/") and path.endswith(".desktop"):
+                try:
+                    item = Gio.DesktopAppInfo.new_from_filename(path)
+                except TypeError:
+                    continue
+                if item and not item.get_nodisplay():
+                    found.append(item)
+        for item in found:
+            if meta.get("desktop") and item.get_filename().endswith("/" + meta["desktop"]):
+                return item
+        return found[0] if found else None
+
+    def launch(self, item):
+        try:
+            item.launch([], None)
+        except GLib.Error as error:
+            self.notice("The app did not start", error.message)
+
+    # ---- jobs
+
+    def notice(self, title, text):
+        box = Gtk.MessageDialog(transient_for=self, modal=True, text=title, secondary_text=text,
+                                message_type=Gtk.MessageType.INFO, buttons=Gtk.ButtonsType.OK)
+        box.run()
+        box.destroy()
+
+    def ask_remove(self, row):
+        done = subprocess.run(["pacman", "-Rsp", "--print-format", "%n", row["name"]], env=ENV,
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        if done.returncode:
+            users = re.findall(r"required by (\S+)", done.stdout + done.stderr)
+            self.notice(f"{row['title']} is needed", "Remove these first: " + ", ".join(sorted(set(users))[:12])
+                        if users else (done.stderr or done.stdout).strip()[:300])
+            return
+        also = [name for name in done.stdout.split() if name != row["name"]]
+        text = "Your files and settings stay."
+        if also:
+            text += f"\nPackages that nothing else needs go too: {', '.join(also[:15])}"
+            text += f" and {len(also) - 15} more." if len(also) > 15 else "."
+        box = Gtk.MessageDialog(transient_for=self, modal=True, text=f"Remove {row['title']}?", secondary_text=text,
+                                message_type=Gtk.MessageType.QUESTION, buttons=Gtk.ButtonsType.NONE)
+        box.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Remove", Gtk.ResponseType.OK)
+        answer = box.run()
+        box.destroy()
+        if answer == Gtk.ResponseType.OK:
+            self.start(f"Removing {row['title']}", ["remove", row["name"]])
+
+    def ask_password(self, wrong):
+        box = Gtk.Dialog(title="Password", transient_for=self, modal=True)
+        box.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Continue", Gtk.ResponseType.OK)
+        box.set_default_response(Gtk.ResponseType.OK)
+        area = box.get_content_area()
+        area.set_property("margin", 20)
+        area.set_spacing(12)
+        area.add(label("That password did not work. Try again." if wrong else "Enter your password to change apps on this computer.", wrap=True))
+        entry = Gtk.Entry(visibility=False, activates_default=True, input_purpose=Gtk.InputPurpose.PASSWORD, width_chars=34)
+        area.add(entry)
+        box.show_all()
+        answer = box.run()
+        password = entry.get_text()
+        box.destroy()
+        return password if answer == Gtk.ResponseType.OK else None
+
+    def start(self, title, command, wrong=False):
+        if self.job:
+            return
+        free = subprocess.run(["sudo", "-n", "true"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0
+        password = None
+        if not free:
+            password = self.ask_password(wrong)
+            if password is None:
+                return
+        self.job = title
+        self.log = []
+        self.job_text.set_text(title + "…")
+        self.job_bar.set_fraction(0)
+        self.job_bar.show()
+        self.bar.set_no_show_all(False)
+        self.bar.show_all()
+        self.refresh()
+        threading.Thread(target=self.work, args=(title, command, password), daemon=True).start()
+
+    def work(self, title, command, password):
+        flags = ["-n"] if password is None else ["-S", "-k", "-p", ""]
+        accepted = False
+        total, steps = 0, 0
+        try:
+            proc = subprocess.Popen(["sudo", *flags, RUN, *command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, errors="replace", env=ENV,
+                                    start_new_session=True)
+            try:
+                proc.stdin.write((password or "") + "\n")
+                proc.stdin.close()
+            except OSError:
+                pass
+            for line in proc.stdout:
+                line = line.strip()
+                if line == "==> start":
+                    accepted = True
+                    continue
+                if line == "==> upgrade":
+                    steps = 0
+                    GLib.idle_add(self.tell, f"{title}: updating the system first", 0)
+                    continue
+                if line.startswith("==> plan "):
+                    total, steps = int(line.split()[2]), 0
+                    continue
+                if not line:
+                    continue
+                self.log.append(line)
+                loading = re.match(r"(\S+?)(?:-x86_64|-any)? downloading\.\.\.$", line)
+                change = re.match(r"(installing|upgrading|reinstalling|removing) (\S+?)\.\.\.$", line)
+                if loading and not loading[1].endswith(".db"):
+                    steps += 1
+                    text = f"Downloading {loading[1]}"
+                elif change:
+                    steps += 1
+                    text = f"{change[1].capitalize()} {change[2]}"
+                else:
+                    continue
+                parts = total if command[0] == "remove" else total * 2
+                GLib.idle_add(self.tell, text, min(.98, steps / parts) if parts else None)
+            code = proc.wait()
+        except OSError as error:
+            self.log.append(str(error))
+            code = 1
+            accepted = True
+        GLib.idle_add(self.finished, title, command, code, accepted)
+
+    def tell(self, text, part):
+        self.job_text.set_text(text)
+        if part is None:
+            self.job_bar.pulse()
+        else:
+            self.job_bar.set_fraction(part)
+
+    def finished(self, title, command, code, accepted):
+        self.job = None
+        if code and not accepted:
+            self.bar.hide()
+            self.refresh()
+            if self.hidden:
+                self.present()
+                self.hidden = False
+            self.start(title, command, wrong=True)
+            return
+        if code:
+            text = title.replace("Installing", "Could not install").replace("Removing", "Could not remove").replace("Updating", "Could not update")
+            reason = "\n".join(self.log)
+            if "failed retrieving file" in reason or "failed to synchronize" in reason:
+                text += ". Check the internet connection"
+            elif "unable to lock database" in reason:
+                text += ". Another package program is running"
+            elif "in conflict" in reason:
+                text += ". It conflicts with an installed package"
+            elif "not enough free disk space" in reason:
+                text += ". The disk is full"
+            elif self.log and self.log[-1].startswith(("Frost needs", "Frost cannot")):
+                text = self.log[-1].rstrip(".")
+            self.job_text.set_text(text + ".")
+            self.job_bar.hide()
+        else:
+            done = title.replace("Installing", "Installed").replace("Removing", "Removed").replace("Updating", "Everything is up to date")
+            self.job_text.set_text(done)
+            self.job_bar.set_fraction(1)
+            GLib.timeout_add_seconds(6, lambda: (self.bar.hide() if not self.job and not self.log_failed else None) and False)
+        self.log_failed = bool(code)
+        if self.hidden:
+            subprocess.Popen(["notify-send", "--app-name=Frost Store", self.job_text.get_text()],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            Gtk.main_quit()
+            return
+        self.reload(self.refresh)
+
+    log_failed = False
+    groups = {"xfce4", "xfce4-goodies", "mate", "mate-extra", "lxqt", "lxde"}
+
+    def refresh(self):
+        if self.history and self.history[-1][0] in ("app", "desktop", "installed", "home"):
+            self.open_place(self.history[-1])
+
+    def show_log(self):
+        box = Gtk.Dialog(title="Details", transient_for=self, modal=True, default_width=720, default_height=460)
+        box.add_button("Close", Gtk.ResponseType.CLOSE)
+        view = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, margin=14)
+        style(view, "log")
+        view.get_buffer().set_text("\n".join(self.log))
+        pane = Gtk.ScrolledWindow(vexpand=True)
+        pane.add(view)
+        box.get_content_area().add(pane)
+        box.show_all()
+        box.run()
+        box.destroy()
+
+    def closing(self, *_):
+        if not self.job:
+            Gtk.main_quit()
+            return False
+        # pacman must not be cut off. Finish in the background and say so.
+        self.hidden = True
+        self.hide()
+        return True
+
+    def pressed(self, _, event):
+        if event.keyval == Gdk.KEY_Escape:
+            self.go_back()
+            return True
+        if event.keyval == Gdk.KEY_f and event.state & Gdk.ModifierType.CONTROL_MASK:
+            self.entry.grab_focus()
+            return True
+        return False
+
+
+CSS = b"""
+.card { background: @chip; border-radius: 20px; padding: 14px 16px; }
+.card:hover { background: @hover; }
+.name { font-weight: 600; }
+.quiet { font-size: 13px; color: @subtle; }
+.ok { font-size: 12px; font-weight: 600; color: @primary; }
+.heading { font-size: 22px; font-weight: 700; margin-top: 6px; }
+.title { font-size: 30px; font-weight: 700; }
+.jobbar { background: @chip; }
+.log, .log text { font-family: monospace; font-size: 13px; }
+button:disabled { opacity: .5; }
+progressbar trough, progressbar progress { min-height: 6px; border-radius: 3px; border: 0; }
+progressbar trough { background: @hover; }
+progressbar progress { background: @primary; }
+"""
+
+
+def main():
+    GLib.set_prgname("frost-store")
+    sys.dont_write_bytecode = True
+    loader = SourceFileLoader("frost_app", "/usr/bin/frost-app")
+    shared = importlib.util.module_from_spec(importlib.util.spec_from_loader("frost_app", loader))
+    loader.exec_module(shared)
+
+    class Sheet:
+        """The colours of Frost's own apps, followed by the rules above."""
+        def __init__(self):
+            self.provider = Gtk.CssProvider()
+
+        def load_from_data(self, data):
+            rules = CSS
+            if "FROST_ZERO" in os.environ:
+                rules = CSS.replace(b"border-radius: 20px", b"border-radius: 0")
+            self.provider.load_from_data(data + rules)
+    sheet = Sheet()
+    keep = shared.appearance(sheet)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), sheet.provider,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    window = Store(" ".join(sys.argv[1:]))
+    Gtk.main()
+    del keep, window
+
+
+if __name__ == "__main__":
+    main()

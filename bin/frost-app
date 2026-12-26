@@ -32,7 +32,22 @@ def appearance(sheet):
         "Dawn": ("#321f32", "#fff5f7", "#89415d", "#ffc3d5", "Dawn.svg"),
     }
     css = (ASSETS/"apps.css").read_text()
+    zero = config.parent/"frost-zero/current" if "FROST_ZERO" in os.environ else None
+    def paint(body, palette):
+        for key,value in palette.items():
+            body = re.sub(rf"@define-color {key} [^;]+;", f"@define-color {key} {value};", body)
+        sheet.load_from_data(body.encode())
     def refresh():
+        if zero:
+            # Frost Zero has its own themes, square corners and one font.
+            try:
+                state = json.loads((zero/"state.json").read_text())
+                look, corner = state["theme"], 10 if state["settings"].get("round") else 0
+                return paint(re.sub(r"border-radius: ?[^;]+;", f"border-radius:{corner}px;", css).replace('"Noto Sans"','"JetBrains Mono"').replace("15px","14px"),
+                             dict(ink=look["fg"], background=look["bg"], primary=look["accent"], button_fg=look["bg"],
+                                  field=look["panel"], fresh=look["green"]))
+            except (OSError,ValueError,KeyError):
+                pass
         prefs = configparser.ConfigParser(interpolation=None)
         try:
             prefs.read(config/"appearance.ini")
@@ -45,13 +60,11 @@ def appearance(sheet):
                        primary=accent if night else primary, button_fg=dark if night else "white",
                        field="mix(@background,@ink,0.06)" if night else "white")
         body = css.replace("Alpenglow.png",file)
-        for key,value in palette.items():
-            body = re.sub(rf"@define-color {key} [^;]+;", f"@define-color {key} {value};", body)
-        sheet.load_from_data(body.encode())
+        paint(body, palette)
     def changed(monitor, item, other, event):
-        if any(f and f.get_basename()=="appearance.ini" for f in (item,other)):
+        if any(f and f.get_basename() in ("appearance.ini","state.json") for f in (item,other)):
             refresh()
-    watcher = Gio.File.new_for_path(str(config)).monitor_directory(Gio.FileMonitorFlags.NONE,None)
+    watcher = Gio.File.new_for_path(str(zero or config)).monitor_directory(Gio.FileMonitorFlags.NONE,None)
     watcher.connect("changed", changed)
     refresh()
     return watcher
@@ -105,9 +118,22 @@ class Window(Gtk.Window):
         self.connect("destroy", lambda *_: Gtk.main_quit())
         title = Gtk.HeaderBar(title=self.get_title(), show_close_button=True)
         title.set_decoration_layout("close,minimize,maximize:")
-        self.set_titlebar(title)
+        # Frost Retro draws window frames itself. There the buttons move into the window.
+        framed = "FROST_RETRO" in os.environ or "FROST_ZERO" in os.environ
+        if not framed:
+            self.set_titlebar(title)
         self.header = title
         getattr(self, app)()
+        if framed:
+            title.set_show_close_button(False)
+            title.set_custom_title(Gtk.Label())
+            page = self.get_child()
+            self.remove(page)
+            column = Gtk.Box(orientation=V)
+            if len(title.get_children()) > 1:
+                column.pack_start(title, False, False, 0)
+            column.pack_start(page, True, True, 0)
+            self.add(column)
         self.show_all()
 
     def files(self):

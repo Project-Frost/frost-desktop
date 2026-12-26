@@ -1,0 +1,156 @@
+#!/usr/bin/python -I
+"""The desktops that the sign-in screen offers.
+
+  frost-sessions               show them
+  frost-sessions add NAME      offer a desktop that is already installed
+  frost-sessions remove NAME   stop offering it. Its files stay.
+  frost-sessions sync          rebuild the list, as pacman does after a change
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(os.environ.get("FROST_ROOT") or "/") if os.geteuid() else Path("/")
+CHOSEN = ROOT / "etc/frost-desktops"
+SHOWN = ROOT / "var/lib/frost/sessions"
+STATE = ROOT / "var/lib/sddm/state.conf"
+KINDS = {"wayland": "wayland-sessions", "x11": "xsessions"}
+# These come with every Frost system, so being installed does not mean they were chosen.
+SHIPPED = {"00-frost", "frost-gnome", "frost-niri", "frost-retro", "frost-zero", "gnome", "gnome-wayland", "gnome-classic",
+           "gnome-classic-wayland", "hyprland", "hyprland-uwsm", "niri", "plasma", "plasmax11"}
+
+
+def desktops():
+    return json.loads((ROOT / "usr/share/frost-desktop/desktops.json").read_text())
+
+
+def chosen():
+    """Without the file, as in the live system, everything is offered."""
+    try:
+        return [line.strip() for line in CHOSEN.read_text().splitlines() if line.strip()]
+    except OSError:
+        return None
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".frost-new")
+    part.write_text(text)
+    if path.exists():
+        old = path.stat()
+        os.chown(part, old.st_uid, old.st_gid)
+        part.chmod(old.st_mode & 0o777)
+    else:
+        part.chmod(0o644)
+    part.replace(path)
+
+
+def sync():
+    names = chosen()
+    rows = desktops()
+    wanted = {path for row in rows if names is None or row["slug"] in names for path in row["session"]}
+    offered = {}
+    for kind, folder in KINDS.items():
+        for file in sorted((ROOT / "usr/share" / folder).glob("*.desktop")):
+            path = f"/usr/share/{folder}/{file.name}"
+            if path in wanted or file.stem not in SHIPPED:
+                offered.setdefault(kind, []).append(path)
+    if not offered:
+        offered["wayland"] = ["/usr/share/wayland-sessions/00-frost.desktop"]
+    for kind in KINDS:
+        folder = SHOWN / kind
+        folder.mkdir(parents=True, exist_ok=True)
+        keep = {Path(path).name: path for path in offered.get(kind, [])}
+        for name, target in keep.items():
+            link = folder / name
+            if not link.is_symlink() or os.readlink(link) != target:
+                part = folder / f".{name}.new"
+                part.unlink(missing_ok=True)
+                part.symlink_to(target)
+                part.replace(link)
+        for old in folder.iterdir():
+            if old.name not in keep:
+                old.unlink()
+    # The sign-in screen remembers the last desktop by its path.
+    try:
+        state = STATE.read_text()
+    except OSError:
+        return
+    last = re.search("^Session=(.*)$", state, re.M)
+    if last:
+        name = Path(last[1]).name
+        paths = [f"/var/lib/frost/sessions/{kind}/{Path(p).name}" for kind in KINDS for p in offered.get(kind, [])]
+        first = next((p for p in paths if Path(p).name == name), paths[0])
+        if first != last[1]:
+            write(STATE, state[:last.start()] + f"Session={first}" + state[last.end():])
+
+
+def migrate():
+    """A system from before this list keeps the desktops that its owner chose or used."""
+    if chosen() is not None:
+        return
+    rows, found = desktops(), []
+    def add(slug):
+        slug = {"hyprland-serpantinum": "frost", "hyprland-darkshadows": "frost", "plasma": "kde", "hyprland": "clean-hyprland"}.get(slug, slug)
+        if slug not in found and any(row["slug"] == slug for row in rows):
+            found.append(slug)
+    try:
+        add((ROOT / "etc/frost-flavor").read_text().strip())
+    except OSError:
+        pass
+    try:
+        last = Path(re.search("^Session=(.*)$", STATE.read_text(), re.M)[1]).name
+        for row in rows:
+            if any(Path(path).name == last for path in row["session"]):
+                add(row["slug"])
+    except (OSError, TypeError):
+        pass
+    for file in sorted((ROOT / "home").glob("*/.config/frost/session")):
+        try:
+            add(file.read_text().strip())
+        except (OSError, UnicodeDecodeError):
+            pass
+    for row in rows:
+        # The image had niri and Hyprland from the start.
+        if not row.get("included") and row["slug"] not in ("clean-hyprland", "niri") and subprocess.run(["pacman", "-Q", *row["packages"]], stdout=subprocess.DEVNULL,
+                                                      stderr=subprocess.DEVNULL).returncode == 0:
+            add(row["slug"])
+    write(CHOSEN, "\n".join(found or ["frost"]) + "\n")
+
+
+def main():
+    action, *rest = sys.argv[1:] or ["show"]
+    if action == "show" and not rest:
+        names = chosen()
+        for row in desktops():
+            if names is None or row["slug"] in names:
+                print(f"{row['slug']:14} {row['name']}")
+        return
+    if action not in ("add", "remove", "sync", "migrate") or len(rest) != (action in ("add", "remove")):
+        sys.exit(__doc__.strip())
+    if os.geteuid() and ROOT == Path("/"):
+        sys.exit("Run this with sudo.")
+    if action == "migrate":
+        migrate()
+    elif rest:
+        slug = rest[0]
+        if not any(row["slug"] == slug for row in desktops()):
+            sys.exit(f"Unknown desktop: {slug}")
+        names = chosen()
+        if names is None:
+            names = [row["slug"] for row in desktops() if row.get("included")]
+        if action == "add" and slug not in names:
+            names.append(slug)
+        elif action == "remove":
+            names = [name for name in names if name != slug]
+            if not names:
+                sys.exit("This is your only desktop. Add another one first.")
+        write(CHOSEN, "\n".join(names) + "\n")
+    sync()
+
+
+if __name__ == "__main__":
+    main()

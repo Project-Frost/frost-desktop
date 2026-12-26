@@ -1,0 +1,18 @@
+[
+{"slug": "frost", "name": "Frost Desktop", "info": "Floating bar, dock and overview on Hyprland.", "included": true, "packages": ["hyprland", "quickshell"], "session": ["/usr/share/wayland-sessions/00-frost.desktop"]},
+{"slug": "frost-zero", "name": "Frost Zero", "info": "Tiling windows, a thin bar and 13 themes, made for the keyboard.", "included": true, "packages": ["hyprland", "quickshell", "ttf-jetbrains-mono"], "session": ["/usr/share/wayland-sessions/frost-zero.desktop"]},
+{"slug": "frost-retro", "name": "Frost Retro", "info": "Glass windows, a taskbar and a Start menu, as in 2009.", "included": true, "packages": ["kwin", "aurorae", "quickshell", "oxygen-icons"], "session": ["/usr/share/wayland-sessions/frost-retro.desktop"]},
+{"slug": "kde", "name": "KDE Plasma", "info": "The full Plasma desktop.", "packages": ["plasma-meta", "konsole", "dolphin"], "session": ["/usr/share/wayland-sessions/plasma.desktop"]},
+{"slug": "gnome", "name": "GNOME", "info": "GNOME Shell with its settings and files.", "packages": ["gnome-shell", "gnome-session", "gnome-control-center", "nautilus", "gnome-console", "gnome-text-editor", "gnome-calculator", "gnome-system-monitor", "gnome-tweaks", "loupe", "xdg-desktop-portal-gnome"], "session": ["/usr/share/wayland-sessions/frost-gnome.desktop"]},
+{"slug": "xfce", "name": "Xfce", "info": "Light and classic, with a panel and a menu.", "packages": ["xfce4", "xfce4-goodies", "network-manager-applet"], "session": ["/usr/share/xsessions/xfce.desktop"]},
+{"slug": "mate", "name": "MATE", "info": "The classic GNOME 2 desktop.", "packages": ["mate", "mate-extra", "network-manager-applet"], "session": ["/usr/share/xsessions/mate.desktop"]},
+{"slug": "lxqt", "name": "LXQt", "info": "A small Qt desktop for older computers.", "packages": ["lxqt", "openbox", "breeze-icons", "network-manager-applet"], "session": ["/usr/share/xsessions/lxqt.desktop"]},
+{"slug": "lxde", "name": "LXDE", "info": "The lightest classic desktop.", "packages": ["lxde", "network-manager-applet"], "session": ["/usr/share/xsessions/LXDE.desktop"]},
+{"slug": "cosmic", "name": "COSMIC", "info": "System76's new desktop with optional tiling.", "packages": ["cosmic-session", "cosmic-terminal", "cosmic-files", "cosmic-text-editor"], "session": ["/usr/share/wayland-sessions/cosmic.desktop"]},
+{"slug": "clean-hyprland", "name": "Hyprland (clean)", "info": "Plain Hyprland with foot, wofi and mako.", "packages": ["hyprland", "foot", "wofi", "mako", "swaybg"], "session": ["/usr/share/wayland-sessions/hyprland.desktop"]},
+{"slug": "niri", "name": "niri", "info": "Windows in a scrolling strip.", "packages": ["niri", "waybar", "foot", "fuzzel", "wofi"], "session": ["/usr/share/wayland-sessions/frost-niri.desktop"]},
+{"slug": "sway", "name": "Sway", "info": "Tiling windows, set up in one text file.", "packages": ["sway", "swaybg", "swaylock", "waybar", "foot", "wmenu", "mako", "grim", "slurp"], "session": ["/usr/share/wayland-sessions/sway.desktop"]},
+{"slug": "i3", "name": "i3", "info": "The tiling window manager Sway comes from.", "packages": ["i3-wm", "i3status", "dmenu", "xterm"], "session": ["/usr/share/xsessions/i3.desktop"]},
+{"slug": "icewm", "name": "IceWM", "info": "A taskbar and a start menu from the nineties.", "packages": ["icewm", "xterm"], "session": ["/usr/share/xsessions/icewm-session.desktop"]},
+{"slug": "windowmaker", "name": "Window Maker", "info": "The NeXT look with a dock.", "packages": ["windowmaker", "xterm"], "session": ["/usr/share/xsessions/wmaker.desktop"]}
+]

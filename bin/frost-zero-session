@@ -1,0 +1,46 @@
+#!/bin/bash
+# Frost Zero: Hyprland with Frost's own bar, menu and themes, made for the keyboard.
+#   frost-zero-session           start the session (from the sign-in screen)
+#   frost-zero-session --shell   the part inside Hyprland
+set -eu
+assets=/usr/share/frost-desktop/zero
+state=${XDG_STATE_HOME:-$HOME/.local/state}/frost-zero
+mkdir -p "$state"
+if [[ -z ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+    exec dbus-run-session -- "$0" "$@"
+fi
+if [[ ${1:-} == --shell ]]; then
+    dbus-update-activation-environment DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    /usr/lib/polkit-kde-authentication-agent-1 >/dev/null 2>&1 &
+    wl-paste --type text --watch frost-zero clip >/dev/null 2>&1 &
+    # Start the bar again if it fails, but not forever.
+    for _ in 1 2 3 4 5; do
+        began=$SECONDS
+        quickshell -p "$assets/shell.qml" >"$state/shell.log" 2>&1 || true
+        [[ -S $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY ]] || exit 0
+        if (( SECONDS - began > 60 )); then exec "$0" --shell; fi
+        sleep .5
+    done
+    exit 1
+fi
+
+export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Hyprland XDG_SESSION_DESKTOP=frost-zero FROST_ZERO=1
+export QT_WAYLAND_DISABLE_WINDOWDECORATION=1 QT_QPA_PLATFORMTHEME=gtk3 ELECTRON_OZONE_PLATFORM_HINT=auto
+export KITTY_CONFIG_DIRECTORY=${XDG_CONFIG_HOME:-$HOME/.config}/frost-zero/current TERMINAL=kitty
+xdg-user-dirs-update || true
+if grep -qs '^QEMU' /sys/class/dmi/id/sys_vendor || ! compgen -G '/dev/dri/renderD*' >/dev/null; then
+    export FROST_SOFTWARE=1 QT_QUICK_BACKEND=software LP_NUM_THREADS=2 LIBGL_ALWAYS_SOFTWARE=1 AQ_NO_MODIFIERS=1
+fi
+# dinit does not run systemd user socket units.
+if [[ -n ${XDG_RUNTIME_DIR:-} && ! -S $XDG_RUNTIME_DIR/pipewire-0 ]] && command -v pipewire >/dev/null; then
+    pipewire >"$state/audio.log" 2>&1 &
+    for _ in {1..50}; do
+        [[ -S $XDG_RUNTIME_DIR/pipewire-0 ]] && break
+        sleep .1
+    done
+    wireplumber >>"$state/audio.log" 2>&1 &
+    pipewire-pulse >>"$state/audio.log" 2>&1 &
+fi
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+frost-zero apply
+start-hyprland -- --config "$assets/hyprland.lua" >"$state/hyprland.log" 2>&1

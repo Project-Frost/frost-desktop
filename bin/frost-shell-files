@@ -25,7 +25,7 @@ case "${1:-} ${2:-}" in
     'add darkshadows')
         # A new kernel is not needed for a shell. "--ask 4" accepts replacing a
         # package that conflicts, as when a library moves between Arch and Artix.
-        packager -Syu --needed --noconfirm --ask 4 --ignore linux "${darkshadows[@]}"
+        pacman -Syu --needed --noconfirm --ask 4 --ignore linux "${darkshadows[@]}"
         for service in bluetoothd power-profiles-daemon; do
             [[ -f /etc/dinit.d/$service ]] || continue
             ln -sfn "../$service" "/etc/dinit.d/boot.d/$service"

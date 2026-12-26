@@ -16,8 +16,15 @@ case "$target" in
     hyprland) binary=Hyprland; packages=(hyprland foot fuzzel);;
     *) echo 'Unknown session. Choose frost, kde, gnome, niri or hyprland.' >&2; exit 2;;
 esac
+# Only the desktops chosen in the installer or added later. The live system has them all.
+slug=$target
+[[ $slug != hyprland ]] || slug=clean-hyprland
+if [[ $target != frost && -r /etc/frost-desktops ]] && ! grep -qx -- "$slug" /etc/frost-desktops; then
+    echo "$target is not one of your desktops. Add it in Frost Store or run: sudo frost-store-run desktop $slug" >&2
+    exit 1
+fi
 if ! command -v "$binary" >/dev/null; then
-    sudo packager -Syu --needed "${packages[@]}"
+    sudo pacman -Syu --needed "${packages[@]}"
 fi
 command -v "$binary" >/dev/null || { echo "Missing $binary" >&2; exit 1; }
 save_choice() {

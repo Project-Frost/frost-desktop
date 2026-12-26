@@ -48,6 +48,7 @@ for _, spec in ipairs({
 }) do
     hl.animation({ leaf = spec[1], speed = spec[2], enabled = true, bezier = "frost", style = spec[3] })
 end
+hl.window_rule({ name = "frost-no-maximize", match = { class = ".*" }, suppress_event = "maximize" })
 hl.window_rule({
     name = "frost-utilities", match = { class = "^(frost-calc|frost-notes)$" },
     float = true, center = true,

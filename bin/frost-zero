@@ -1,0 +1,420 @@
+#!/usr/bin/python
+"""Control Frost Zero from a key, the menu or a terminal.
+
+  frost-zero menu [PAGE]            open the menu: apps, theme, background, keys, system, ...
+  frost-zero theme [NAME|next]      list the themes or change the theme
+  frost-zero background FILE|next   change the background
+  frost-zero toggle NAME            gaps, round, opacity, bar, night
+  frost-zero set scale|layout VALUE monitor scale (auto, 1, 1.25 ...) or keyboard layout (us, pl ...)
+  frost-zero shot region|window|screen     frost-zero record [region|stop]     frost-zero pick
+  frost-zero webapp NAME ADDRESS    add a web page to the apps    frost-zero webapp --remove NAME
+"""
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ASSETS = Path("/usr/share/frost-desktop/zero")
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "frost-zero"
+NOW = CONFIG / "current"
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "frost-zero"
+APPS = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "applications"
+DEFAULTS = dict(theme="midnight", background="", gaps=True, round=False, opacity=True, bar=True, night=False,
+                scale="auto", layout="us")
+COLORS = "bg fg accent accent2 muted panel red green yellow blue magenta cyan".split()
+PICTURES = {".jpg", ".jpeg", ".png", ".webp"}
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    part.write_text(text, encoding="utf-8")
+    part.replace(path)
+
+
+def settings():
+    values = dict(DEFAULTS)
+    try:
+        saved = json.loads((CONFIG / "settings.json").read_text())
+        values.update({k: v for k, v in saved.items() if k in DEFAULTS and type(v) is type(DEFAULTS[k])})
+    except (OSError, ValueError, AttributeError):
+        pass
+    return values
+
+
+def themes():
+    """The themes of Frost, then the user's own from ~/.config/frost-zero/themes/NAME.json."""
+    rows = json.loads((ASSETS / "themes.json").read_text(encoding="utf-8"))
+    for row in rows:
+        row["backgrounds"] = [str(ASSETS / "backgrounds" / f"{row['slug']}-{kind}.jpg") for kind in row["backgrounds"]]
+    for path in sorted((CONFIG / "themes").glob("*.json")):
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if not all(re.fullmatch("#[0-9a-fA-F]{6}", row[key]) for key in COLORS):
+                raise ValueError("a colour is not written like #1a2b3c")
+            pictures = [str((path.parent / name).resolve()) for name in row.get("backgrounds", [])]
+            rows = [r for r in rows if r["slug"] != path.stem]
+            rows.append(dict(row, slug=path.stem, name=str(row.get("name", path.stem)), backgrounds=pictures))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"{path}: {error}", file=sys.stderr)
+    return rows
+
+
+def own_backgrounds():
+    folder = CONFIG / "backgrounds"
+    folder.mkdir(parents=True, exist_ok=True)
+    return sorted(str(p) for p in folder.iterdir() if p.suffix.lower() in PICTURES)
+
+
+def quiet(*command):
+    try:
+        return subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def shell(*call):
+    return quiet("quickshell", "ipc", "-p", str(ASSETS / "shell.qml"), "call", "zero", *call)
+
+
+def notify(title, body="", *more):
+    subprocess.Popen(["notify-send", "--app-name=Frost Zero", *more, title, body], start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def running():
+    return bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+
+def lua(value):
+    return json.dumps(value) if not isinstance(value, str) else '"' + re.sub(r"[^\w#./, -]", "", value) + '"'
+
+
+def apply(values, live=True):
+    """Write the chosen look for the bar, Hyprland, kitty, the lock screen and Frost's apps."""
+    rows = themes()
+    theme = next((r for r in rows if r["slug"] == values["theme"]), rows[0])
+    picture = values["background"]
+    if not picture or not Path(picture).is_file():
+        picture = next((p for p in theme["backgrounds"] if Path(p).is_file()), rows[0]["backgrounds"][0])
+    c, light = theme, bool(theme.get("light"))
+    write(CONFIG / "settings.json", json.dumps(values, indent=1) + "\n")
+    write(NOW / "state.json", json.dumps(dict(theme=theme, background=picture, settings=values, themes=rows,
+                                              own=own_backgrounds()), ensure_ascii=False))
+    write(NOW / "look.lua", "return {\n" + "".join(f"    {k} = {lua(v)},\n" for k, v in [
+        *((key, c[key][1:]) for key in COLORS), *((k, values[k]) for k in ("gaps", "round", "opacity", "scale", "layout"))]) + "}\n")
+    dim = c["muted"]
+    write(NOW / "kitty.conf", f"""# Frost Zero writes this file for each theme. Your own settings go in ../kitty.conf
+font_family JetBrains Mono
+font_size 11
+window_padding_width 14
+hide_window_decorations yes
+remember_window_size no
+confirm_os_window_close 0
+cursor_shape block
+cursor_blink_interval 0
+enable_audio_bell no
+background_opacity {0.94 if values['opacity'] else 1}
+background {c['bg']}
+foreground {c['fg']}
+cursor {c['fg']}
+cursor_text_color {c['bg']}
+selection_background {c['accent']}
+selection_foreground {c['bg']}
+url_color {c['accent']}
+active_tab_background {c['accent']}
+active_tab_foreground {c['bg']}
+inactive_tab_background {c['panel']}
+inactive_tab_foreground {c['muted']}
+color0 {c['panel'] if not light else c['fg']}
+color7 {c['fg'] if not light else c['muted']}
+color8 {dim}
+color15 {c['fg'] if not light else c['fg']}
+""" + "".join(f"color{n} {c[key]}\ncolor{n + 8} {c[key]}\n" for n, key in enumerate(("red", "green", "yellow", "blue", "magenta", "cyan"), 1))
+          + "include ../kitty.conf\n")
+    own = CONFIG / "kitty.conf"
+    if not own.exists():
+        write(own, "# Your own kitty settings for Frost Zero. They win over the theme.\n")
+    top = CONFIG.parent / "btop/btop.conf"
+    if not top.exists():
+        # btop paints its own black background unless told to use the terminal's colours.
+        write(top, 'color_theme = "TTY"\ntheme_background = false\nrounded_corners = false\n')
+    def ink(key, alpha="ff"):
+        return f"rgba({c[key][1:]}{alpha})"
+    write(NOW / "hyprlock.conf", f"""general {{
+    hide_cursor = true
+    ignore_empty_input = true
+}}
+background {{
+    monitor =
+    path = {picture}
+    blur_passes = 3
+    blur_size = 6
+    brightness = {0.55 if not light else 0.9}
+}}
+label {{
+    monitor =
+    text = $TIME
+    color = {ink('fg')}
+    font_family = JetBrains Mono ExtraBold
+    font_size = 92
+    position = 0, 120
+    halign = center
+    valign = center
+}}
+label {{
+    monitor =
+    text = cmd[update:60000] date '+%A, %d %B'
+    color = {ink('fg', 'bb')}
+    font_family = JetBrains Mono
+    font_size = 15
+    position = 0, 30
+    halign = center
+    valign = center
+}}
+input-field {{
+    monitor =
+    size = 420, 54
+    rounding = {10 if values['round'] else 0}
+    outline_thickness = 2
+    inner_color = {ink('bg', 'e6')}
+    outer_color = {ink('accent')}
+    check_color = {ink('yellow')}
+    fail_color = {ink('red')}
+    font_color = {ink('fg')}
+    font_family = JetBrains Mono
+    placeholder_text = Password
+    fail_text = Wrong password ($ATTEMPTS)
+    fade_on_empty = false
+    dots_size = 0.22
+    dots_spacing = 0.4
+    position = 0, -60
+    halign = center
+    valign = center
+}}
+""")
+    if not live:
+        return
+    quiet("gsettings", "set", "org.gnome.desktop.interface", "color-scheme", "default" if light else "prefer-dark")
+    quiet("gsettings", "set", "org.gnome.desktop.interface", "gtk-theme", "Adwaita" if light else "Adwaita-dark")
+    if running():
+        shell("reload")
+        quiet("hyprctl", "reload")
+        quiet("pkill", "-USR1", "-u", str(os.getuid()), "-x", "kitty")
+        night(values["night"])
+
+
+def night(on):
+    active = quiet("pgrep", "-u", str(os.getuid()), "-x", "hyprsunset")
+    if on and not active and shutil.which("hyprsunset"):
+        subprocess.Popen(["hyprsunset", "-t", "4200"], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif not on and active:
+        quiet("pkill", "-u", str(os.getuid()), "-x", "hyprsunset")
+
+
+def change_theme(values, name):
+    rows = themes()
+    slugs = [r["slug"] for r in rows]
+    if name == "next":
+        name = slugs[(slugs.index(values["theme"]) + 1) % len(slugs)] if values["theme"] in slugs else slugs[0]
+    if name not in slugs:
+        sys.exit(f"No theme named {name}. Choose one of: {', '.join(slugs)}")
+    values.update(theme=name, background="")
+    apply(values)
+
+
+def change_background(values, name):
+    theme = next((r for r in themes() if r["slug"] == values["theme"]), themes()[0])
+    if name == "next":
+        choices = theme["backgrounds"] + own_backgrounds()
+        current = values["background"] or choices[0]
+        name = choices[(choices.index(current) + 1) % len(choices)] if current in choices else choices[0]
+    path = Path(name).expanduser().resolve()
+    if path.suffix.lower() not in PICTURES or not path.is_file():
+        sys.exit(f"{path} is not a picture.")
+    values["background"] = str(path)
+    apply(values)
+
+
+def folder(kind, name):
+    found = subprocess.run(["xdg-user-dir", kind], capture_output=True, text=True).stdout.strip()
+    path = Path(found or Path.home()) / name
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def region():
+    c = json.loads((NOW / "state.json").read_text())["theme"]
+    done = subprocess.run(["slurp", "-b", c["bg"] + "66", "-c", c["accent"] + "ff", "-s", "00000000", "-w", "2"],
+                          capture_output=True, text=True)
+    return done.stdout.strip()
+
+
+def shot(kind):
+    options = []
+    if kind == "region":
+        area = region()
+        if not area:
+            return
+        options = ["-g", area]
+    elif kind == "window":
+        window = json.loads(subprocess.run(["hyprctl", "activewindow", "-j"], capture_output=True, text=True).stdout or "{}")
+        if window.get("at"):
+            options = ["-g", "{},{} {}x{}".format(*window["at"], *window["size"])]
+    else:
+        monitors = json.loads(subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True).stdout or "[]")
+        name = next((m["name"] for m in monitors if m.get("focused")), None)
+        options = ["-o", name] if name else []
+    path = folder("PICTURES", "Screenshots") / time.strftime("%Y-%m-%d %H.%M.%S.png")
+    if subprocess.run(["grim", *options, str(path)]).returncode:
+        return notify("The screenshot failed")
+    with path.open("rb") as data:
+        subprocess.run(["wl-copy", "--type", "image/png"], stdin=data)
+    notify("Screenshot copied", path.name, f"--hint=string:image-path:{path}")
+
+
+def record(kind):
+    note = RUN / "recording"
+    try:
+        pid, name = note.read_text().split("\n")[:2]
+        if Path(f"/proc/{int(pid)}/comm").read_text().strip() == "wf-recorder":
+            os.kill(int(pid), signal.SIGINT)
+            for _ in range(50):
+                if not Path(f"/proc/{int(pid)}").exists():
+                    break
+                time.sleep(.1)
+            note.unlink(missing_ok=True)
+            shell("recording", "off")
+            return notify("Recording saved", name)
+    except (OSError, ValueError):
+        pass
+    note.unlink(missing_ok=True)
+    if kind == "stop":
+        return
+    if not shutil.which("wf-recorder"):
+        return notify("Recording needs wf-recorder", "Install it from Frost Store.")
+    options = []
+    if kind == "region":
+        area = region()
+        if not area:
+            return
+        options = ["-g", area]
+    path = folder("VIDEOS", "Recordings") / time.strftime("%Y-%m-%d %H.%M.%S.mp4")
+    # Record what the computer plays. Without a sound device, record the picture alone.
+    speaker = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True).stdout.strip() if shutil.which("pactl") else ""
+    for sound in ([f"--audio={speaker}.monitor"], []) if speaker else ([],):
+        process = subprocess.Popen(["wf-recorder", "-y", *sound, "-c", "libx264", "-x", "yuv420p", *options, "-f", str(path)],
+                                   start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        write(note, f"{process.pid}\n{path.name}\n")
+        time.sleep(1)
+        if process.poll() is None:
+            return shell("recording", "on")
+    note.unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+    notify("The recording failed")
+
+
+def pick():
+    if not shutil.which("hyprpicker"):
+        return notify("The colour picker needs hyprpicker", "Install it from Frost Store.")
+    color = subprocess.run(["hyprpicker", "-a"], capture_output=True, text=True).stdout.strip()
+    if color:
+        notify(color, "Copied")
+
+
+def clip():
+    """wl-paste calls this for each copied text. The list lives in memory only."""
+    text = sys.stdin.buffer.read(20001)
+    kinds = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True).stdout
+    if not text.strip() or len(text) > 20000 or "x-kde-passwordManagerHint" in kinds:
+        return
+    text = text.decode("utf-8", "replace")
+    path = RUN / "clipboard.json"
+    try:
+        rows = json.loads(path.read_text())
+    except (OSError, ValueError):
+        rows = []
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write(path, json.dumps([text, *(r for r in rows if r != text)][:60], ensure_ascii=False))
+
+
+BROWSERS = ["chromium", "brave", "google-chrome-stable", "vivaldi-stable", "microsoft-edge-stable", "firefox", "epiphany"]
+
+
+def open_web(address):
+    if not re.match("https?://", address):
+        address = "https://" + address
+    for name in BROWSERS:
+        if shutil.which(name):
+            os.execvp(name, [name, f"--app={address}"] if name not in ("firefox", "epiphany") else [name, "--new-window", address])
+    notify("There is no web browser yet", "Install one from Frost Store.")
+    os.execvp("frost-store", ["frost-store", "web browser"])
+
+
+def webapp(name, address=""):
+    slug = re.sub("[^a-z0-9]+", "-", name.lower()).strip("-")
+    if not slug:
+        sys.exit("Give the web app a name.")
+    path = APPS / f"frost-web-{slug}.desktop"
+    if not address:
+        path.unlink(missing_ok=True)
+        return notify(f"{name} was removed")
+    if not re.match("https?://", address):
+        address = "https://" + address
+    if not re.fullmatch(r"https?://[^\s\"'\\`$%;<>|]+", address):
+        return notify("That is not a web address", address)
+    title = re.sub(r"[\x00-\x1f\\]", "", name)
+    write(path, f"[Desktop Entry]\nType=Application\nName={title}\nExec=frost-zero open {address}\nIcon=applications-internet\nCategories=Network;\n")
+    notify(f"{title} is in your apps")
+
+
+def main():
+    action, *rest = sys.argv[1:] or [""]
+    if action == "apply":
+        apply(settings())
+    elif action == "menu":
+        shell("menu", rest[0] if rest else "main")
+    elif action == "theme" and not rest:
+        for row in themes():
+            print(("* " if row["slug"] == settings()["theme"] else "  ") + row["slug"])
+    elif action == "theme":
+        change_theme(settings(), rest[0])
+    elif action == "background" and rest:
+        change_background(settings(), rest[0])
+    elif action == "toggle" and rest and isinstance(DEFAULTS.get(rest[0]), bool):
+        values = settings()
+        values[rest[0]] = not values[rest[0]]
+        apply(values)
+    elif action == "set" and len(rest) == 2 and (
+            (rest[0] == "scale" and re.fullmatch(r"auto|[1-3](\.\d{1,2})?", rest[1])) or
+            (rest[0] == "layout" and re.fullmatch(r"[a-z]{2,3}(,[a-z]{2,3})*", rest[1]))):
+        apply(dict(settings(), **{rest[0]: rest[1]}))
+    elif action == "shot":
+        shot(rest[0] if rest else "region")
+    elif action == "record":
+        record(rest[0] if rest else "screen")
+    elif action == "pick":
+        pick()
+    elif action == "clip":
+        clip()
+    elif action == "open" and rest:
+        open_web(rest[0])
+    elif action == "webapp" and len(rest) == 2:
+        webapp(rest[1]) if rest[0] == "--remove" else webapp(*rest)
+    elif action == "lock":
+        if Path("/run/frost/sfs").is_dir():
+            if "--idle" not in rest:
+                notify("Locking works after you install Frost")
+        elif not quiet("pgrep", "-u", str(os.getuid()), "-x", "hyprlock"):
+            os.execvp("hyprlock", ["hyprlock", "--config", str(NOW / "hyprlock.conf")])
+    else:
+        sys.exit(__doc__.strip())
+
+
+if __name__ == "__main__":
+    main()

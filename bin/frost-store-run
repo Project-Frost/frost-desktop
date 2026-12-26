@@ -1,0 +1,124 @@
+#!/bin/bash
+# The part of Frost Store that needs root. It only takes package names, never options.
+#   frost-store-run install|remove NAME...   |   desktop SLUG   |   hide SLUG   |   update
+set -euo pipefail
+export LC_ALL=C PATH=/usr/bin
+(( EUID == 0 )) || { echo 'Frost Store runs this for you.' >&2; exit 1; }
+# Frost Store waits for this line to know that the password was right.
+echo '==> start'
+
+action=${1:-}
+shift || true
+for name in "$@"; do
+    [[ $name =~ ^[a-zA-Z0-9@_+][a-zA-Z0-9@._+-]*$ ]] || { echo "Invalid package name: $name"; exit 2; }
+done
+
+log=$(mktemp)
+trap 'rm -f -- "$log"' EXIT
+run() { pacman --noconfirm --noprogressbar --color never "$@" </dev/null 2>&1 | tee "$log"; }
+plan() { echo "==> plan $(pacman -Sp --needed --noconfirm --ask 4 --print-format %n "$@" 2>/dev/null </dev/null | wc -l)"; }
+# "--ask 4" accepts replacing a package that conflicts, as when a library moves
+# between Arch and Artix. A new kernel is not needed for an app.
+# Frost starts with dinit. A package that brings systemd would replace parts of it.
+no_systemd() {
+    if pacman -Sp --needed --noconfirm --ask 4 --print-format %n "$@" 2>/dev/null </dev/null | grep -qE '^systemd(-libs|-sysvcompat)?$'; then
+        echo 'Frost cannot install this, because it needs systemd.'
+        exit 1
+    fi
+}
+upgrade() {
+    echo '==> upgrade'
+    run -Sy
+    # Names and icons for the store itself.
+    if ! pacman -Q archlinux-appstream-data >/dev/null 2>&1; then set -- "$@" archlinux-appstream-data; fi
+    no_systemd -u --ignore linux "$@"
+    plan -u --ignore linux "$@"
+    run -Su --needed --ask 4 --ignore linux "$@"
+}
+
+# Steam is a 32-bit program. pacman would ask which of a dozen Vulkan drivers to
+# add, so pick the ones for the graphics cards in this computer.
+steam_drivers() {
+    local card
+    for card in "${FROST_PCI:-/sys/bus/pci/devices}"/*; do
+        [[ $(cat "$card/class" 2>/dev/null) == 0x03* ]] || continue
+        case $(cat "$card/vendor") in
+            0x1002) echo vulkan-radeon lib32-vulkan-radeon ;;
+            0x8086) echo vulkan-intel lib32-vulkan-intel ;;
+            0x10de)
+                if pacman -Q nvidia-utils >/dev/null 2>&1; then echo lib32-nvidia-utils
+                elif pacman -Q nvidia-580xx-utils >/dev/null 2>&1; then echo lib32-nvidia-580xx-utils
+                else echo vulkan-nouveau lib32-vulkan-nouveau; fi ;;
+            *) echo vulkan-swrast lib32-vulkan-swrast ;;
+        esac
+    done | tr ' ' '\n' | sort -u
+}
+
+keys() {
+    [[ ! -x /usr/lib/frost/keyring ]] || /usr/lib/frost/keyring >/dev/null 2>&1 ||
+        { echo 'The package keys could not be created.'; exit 1; }
+}
+if [[ $action == install || $action == update ]]; then keys; fi
+
+case $action in
+    install)
+        (( $# )) || exit 2
+        for name in "$@"; do
+            [[ $name == steam ]] || continue
+            mapfile -t drivers < <(steam_drivers)
+            # 32-bit libraries must match the installed 64-bit ones.
+            upgrade "$@" "${drivers[@]}"
+            exit
+        done
+        # VLC leaves its codecs and its window to optional packages.
+        for name in "$@"; do
+            if [[ $name == vlc ]]; then set -- "$@" vlc-plugins-all; break; fi
+        done
+        # Stay with the package list this system was last upgraded to. When the
+        # mirrors no longer have those versions, upgrade first and try again.
+        if compgen -G '/var/lib/pacman/sync/*.db' >/dev/null; then
+            no_systemd "$@"
+            plan "$@"
+            if run -S --needed "$@"; then exit; fi
+            grep -qE 'failed retrieving file|failed to retrieve|target not found|could not satisfy|unable to satisfy|breaks dependency' "$log" || exit 1
+        fi
+        upgrade "$@" ;;
+    remove)
+        (( $# )) || exit 2
+        # Frost does not start or cannot be used without these.
+        keep=' base bash coreutils dinit dinit-rc elogind elogind-dinit filesystem glibc grub gtk3 hyprland kitty kwin linux linux-firmware mesa networkmanager networkmanager-dinit pacman pipewire plasma-desktop python python-gobject quickshell sddm sddm-dinit sudo wireplumber xorg-server '
+        doomed=$(pacman -Rsp --print-format %n "$@" 2>&1) || { echo "$doomed"; exit 1; }
+        for name in $doomed; do
+            if [[ $keep == *" $name "* ]]; then echo "Frost needs $name, so it was not removed."; exit 1; fi
+        done
+        echo "==> plan $(wc -w <<<"$doomed")"
+        run -Rs "$@" ;;
+    desktop)
+        (( $# == 1 )) || exit 2
+        list=$(python3 -I - "$1" <<'PY'
+import json, sys
+for row in json.load(open("/usr/share/frost-desktop/desktops.json")):
+    if row["slug"] == sys.argv[1]:
+        print(*row["packages"], sep="\n")
+PY
+        )
+        [[ -n $list ]] || { echo 'Unknown desktop.'; exit 2; }
+        mapfile -t names <<<"$list"
+        # A desktop that comes with Frost needs no internet.
+        if ! pacman -Q "${names[@]}" >/dev/null 2>&1; then
+            keys
+            upgrade "${names[@]}"
+        fi
+        frost-sessions add "$1" ;;
+    hide)
+        (( $# == 1 )) || exit 2
+        frost-sessions remove "$1" ;;
+    update)
+        (( $# == 0 )) || exit 2
+        echo '==> upgrade'
+        run -Sy
+        no_systemd -u
+        plan -u
+        run -Su --ask 4 ;;
+    *) exit 2 ;;
+esac

@@ -15,11 +15,32 @@ install -m644 share/*.qml share/*.css share/*.js share/*.png share/*.svg \
 # directory so SDDM, which cannot escape its theme root, can find them.
 install -m644 share/sddm-theme/* "$root/usr/share/sddm/themes/frost/"
 install -m644 share/Alpenglow.png share/logo.png "$root/usr/share/sddm/themes/frost/"
+install -m644 share/retro/{login.jpg,orb.svg} "$root/usr/share/sddm/themes/frost/"
 cat >"$root/etc/sddm.conf.d/10-frost.conf" <<'END'
 [Theme]
 Current=frost
 [General]
 Numlock=on
+[Wayland]
+SessionDir=/var/lib/frost/sessions/wayland
+[X11]
+SessionDir=/var/lib/frost/sessions/x11
+END
+# frost-sessions fills these directories with the desktops that were chosen.
+install -d "$root/var/lib/frost/sessions/"{wayland,x11} "$root/usr/share/libalpm/hooks"
+cat >"$root/usr/share/libalpm/hooks/zz-frost-sessions.hook" <<'END'
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Type = Path
+Target = usr/share/wayland-sessions/*.desktop
+Target = usr/share/xsessions/*.desktop
+
+[Action]
+Description = Listing your desktops for the sign-in screen...
+When = PostTransaction
+Exec = /usr/bin/frost-sessions sync
 END
 cat >"$root/usr/share/wayland-sessions/00-frost.desktop" <<'END'
 [Desktop Entry]
@@ -29,6 +50,59 @@ Type=Application
 Exec=/usr/bin/frost-session
 DesktopNames=Hyprland
 END
+# Their own starters expect a systemd user session. Start them directly.
+cat >"$root/usr/share/wayland-sessions/frost-gnome.desktop" <<'END'
+[Desktop Entry]
+Name=GNOME (Frost)
+Type=Application
+Exec=/usr/bin/frost-gnome
+TryExec=gnome-shell
+DesktopNames=GNOME
+END
+cat >"$root/usr/share/wayland-sessions/frost-niri.desktop" <<'END'
+[Desktop Entry]
+Name=niri (Frost)
+Type=Application
+Exec=dbus-run-session -- niri --session
+TryExec=niri
+DesktopNames=niri
+END
+# Frost Retro
+cat >"$root/usr/share/wayland-sessions/frost-retro.desktop" <<'END'
+[Desktop Entry]
+Name=Frost Retro
+Comment=Glass windows, a taskbar and a Start menu
+Type=Application
+Exec=/usr/bin/frost-retro
+TryExec=/usr/bin/kwin_wayland
+DesktopNames=KDE
+END
+retro="$root/usr/share/frost-desktop/retro"
+install -d "$retro" "$root/usr/share/aurorae/themes/FrostRetro" "$root/usr/share/kwin/scripts/frostretro/contents/code"
+install -m644 share/retro/*.* share/retro/{kwinrc,kdeglobals,kglobalshortcutsrc,kscreenlockerrc} "$retro/"
+install -m644 share/retro/theme/* "$root/usr/share/aurorae/themes/FrostRetro/"
+install -m644 share/retro/kwin/metadata.json "$root/usr/share/kwin/scripts/frostretro/"
+install -m644 share/retro/kwin/main.js "$root/usr/share/kwin/scripts/frostretro/contents/code/"
+# Frost Zero
+cat >"$root/usr/share/wayland-sessions/frost-zero.desktop" <<'END'
+[Desktop Entry]
+Name=Frost Zero
+Comment=Tiling windows, a thin bar and themes, made for the keyboard
+Type=Application
+Exec=/usr/bin/frost-zero-session
+TryExec=/usr/bin/start-hyprland
+DesktopNames=Hyprland
+END
+install -d "$root/usr/share/frost-desktop/zero/backgrounds"
+install -m644 share/zero/*.* "$root/usr/share/frost-desktop/zero/"
+install -m644 share/zero/backgrounds/midnight-ridges.jpg "$root/usr/share/sddm/themes/frost/zero.jpg"
+install -m644 share/zero/backgrounds/*.jpg "$root/usr/share/frost-desktop/zero/backgrounds/"
+# LXQt asks for a window manager at the first login unless one is set.
+install -d "$root/etc/xdg/lxqt"
+if [[ ! -e $root/etc/xdg/lxqt/session.conf ]]; then
+    printf '[General]\nwindow_manager=openbox\n' >"$root/etc/xdg/lxqt/session.conf"
+fi
+install -m644 share/desktops.json "$root/usr/share/frost-desktop/"
 install -d "$root/usr/share/frost-desktop/icons"
 install -m644 share/icons/*.svg "$root/usr/share/frost-desktop/icons/"
 script="$root/usr/share/kwin/scripts/frosttasks"
@@ -56,6 +130,17 @@ Exec=/usr/bin/frost-game
 Icon=/usr/share/frost-desktop/icons/game.svg
 Categories=Game;
 Keywords=Steam;RetroArch;Controller;
+APP
+cat >"$root/usr/share/applications/frost-store.desktop" <<'APP'
+[Desktop Entry]
+Type=Application
+Name=Frost Store
+Comment=Find, install and remove apps
+Exec=/usr/bin/frost-store
+Icon=/usr/share/frost-desktop/icons/store.svg
+Categories=System;PackageManager;
+Keywords=apps;install;software;packages;pacman;store;
+StartupWMClass=frost-store
 APP
 install -Dm644 share/gnome-login.sh "$root/etc/profile.d/frost-gnome.sh"
 install -d "$root/etc/dinit.d"

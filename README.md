@@ -19,6 +19,64 @@ Frost uses its classic shell. To select it at the next login, run
 `mkdir -p ~/.config/frost && echo classic > ~/.config/frost/shell`.
 Use `echo serpantinum > ~/.config/frost/shell` to restore the default.
 
+## Frost Zero
+
+Tiling windows, a thin bar and one menu for everything, on Hyprland with its own
+Quickshell (`share/zero`). The standard Hyprland keys work: Super + Q terminal,
+Super + C close, Super + R apps, Super + E files, Super + V float, Super + 1-0 workspaces.
+
+| Keys | Action |
+| --- | --- |
+| Super + Space | Apps, also a calculator |
+| Super + Alt + Space | Frost menu |
+| Super + K | Every key, searchable |
+| Super + T, Super + W | Theme, background |
+| Super + X, Print | Screenshots, recording, colour picker |
+| Super + Shift + V, Super + . | Clipboard history, emoji |
+| Super + Escape, Super + L | System menu, lock |
+
+`frost-zero` does the same from a terminal. Midnight is the default theme. Your own
+files go in `~/.config/frost-zero`: `hyprland.lua` and `kitty.conf` for settings,
+`themes/NAME.json` (the keys of an entry in `share/zero/themes.json`), `backgrounds/`
+and `logo.txt` for the screensaver. `zero_art.py` draws the backgrounds.
+
+## Desktops on the sign-in screen
+
+`frost-sessions` keeps the list in `/etc/frost-desktops`. The installer writes it and
+Frost Store adds to it. Desktops installed with pacman appear by themselves.
+
+## Frost Retro
+
+A second desktop in the style of 2009: glass window frames, a taskbar with a
+Start menu, desktop icons and a clock gadget. Pick **Frost Retro** at the bottom
+of the sign-in screen. The sign-in screen changes with it (`share/sddm-theme/Retro.qml`).
+It works offline and needs no extra packages on Frost Linux.
+
+| Keys | Action |
+| --- | --- |
+| Super | Start menu. Type to search |
+| Super + E, Super + R | Files, Run |
+| Super + arrows | Maximize, minimize, snap to a side |
+| Super + D, Super + L | Show the desktop, lock |
+
+KWin draws the windows, Quickshell the rest. The code is in `share/retro` and
+`bin/frost-retro`. `retro_art.py` draws the frames, the Start button and the
+wallpaper. Settings are in `~/.config/frost-retro`, apart from those of Plasma.
+
+## Frost Store
+
+Type a name in `frost-store`, open the page of the app and press Install. It
+searches the package lists of the mirrors in `/etc/pacman.conf`. Icons,
+descriptions and screenshots come from `archlinux-appstream-data`. pacman does
+the work through `frost-store-run`, which asks for your password.
+
+An app is installed without touching the rest of the system. If the mirrors no
+longer have the matching version, the system is upgraded first. Packages that
+need systemd are refused, and so is removing what Frost itself runs on.
+
+The desktops in `share/desktops.json` are offered in the store and in the
+installer. Pick one at the bottom of the sign-in screen.
+
 ## Changing the shell
 
 ```sh

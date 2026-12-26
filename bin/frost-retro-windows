@@ -1,0 +1,100 @@
+#!/usr/bin/python
+"""Pass the list of windows from KWin to the taskbar of Frost Retro, and clicks back.
+
+KWin does not show its windows to other programs. A small KWin script reports them here
+over D-Bus, and the taskbar listens on a socket.
+"""
+import json
+import os
+from pathlib import Path
+
+from gi.repository import Gio, GLib
+
+SOCKET = Path(os.environ["XDG_RUNTIME_DIR"]) / "frost-retro.sock"
+XML = """<node><interface name="org.frost.Retro">
+<method name="Windows"><arg type="s" direction="in"/></method>
+<method name="Key"><arg type="s" direction="in"/></method>
+<method name="Next"><arg type="s" direction="out"/></method>
+</interface></node>"""
+
+
+class Windows:
+    def __init__(self):
+        self.last = '{"windows": []}'
+        self.waiting, self.queue, self.readers = None, [], []
+        SOCKET.unlink(missing_ok=True)
+        service = Gio.SocketService()
+        mask = os.umask(0o177)
+        service.add_address(Gio.UnixSocketAddress.new(str(SOCKET)), Gio.SocketType.STREAM,
+                            Gio.SocketProtocol.DEFAULT, None)
+        os.umask(mask)
+        service.connect("incoming", self.joined)
+        service.start()
+        self.service = service
+        GLib.timeout_add_seconds(15, self.wake)
+
+    def joined(self, service, link, source):
+        self.readers.append(link)
+        self.write(link, self.last)
+        lines = Gio.DataInputStream.new(link.get_input_stream())
+        self.listen(link, lines)
+        return True
+
+    def listen(self, link, lines):
+        def ready(stream, result):
+            try:
+                line, _ = stream.read_line_finish_utf8(result)
+            except GLib.Error:
+                line = None
+            if line is None:
+                if link in self.readers:
+                    self.readers.remove(link)
+                link.close(None)
+                return
+            self.queue.append(line)
+            self.flush()
+            self.listen(link, lines)
+        lines.read_line_async(GLib.PRIORITY_DEFAULT, None, ready)
+
+    def write(self, link, text):
+        try:
+            link.get_output_stream().write_all((text + "\n").encode(), None)
+        except GLib.Error:
+            if link in self.readers:
+                self.readers.remove(link)
+
+    def flush(self):
+        if self.waiting and self.queue:
+            self.waiting.return_value(GLib.Variant("(s)", (self.queue.pop(0),)))
+            self.waiting = None
+
+    def wake(self):
+        # Answer before D-Bus gives up on the call.
+        if self.waiting:
+            self.waiting.return_value(GLib.Variant("(s)", ("{}",)))
+            self.waiting = None
+        return True
+
+    def method(self, bus, sender, path, interface, method, args, call):
+        if method == "Next":
+            self.waiting = call
+            self.flush()
+            return
+        text = args.unpack()[0]
+        if method == "Windows":
+            self.last = json.dumps({"windows": json.loads(text)})
+            text = self.last
+        else:
+            text = json.dumps({"key": text})
+        for link in list(self.readers):
+            self.write(link, text)
+        call.return_value(None)
+
+
+windows = Windows()
+info = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
+loop = GLib.MainLoop()
+Gio.bus_own_name(Gio.BusType.SESSION, "org.frost.Retro", Gio.BusNameOwnerFlags.NONE,
+                 lambda bus, name: bus.register_object("/Retro", info, windows.method, None, None),
+                 None, lambda *_: loop.quit())
+loop.run()
